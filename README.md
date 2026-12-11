@@ -1,32 +1,59 @@
-# React + TypeScript + Vite
+# Импульс — магазин электроники
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Демо-магазин на React + Vite + TypeScript, который работает на Cloudflare Workers как статический SPA.
 
-Currently, two official plugins are available:
+- **Каталог**: поиск, фильтр по категориям и сортировка. Состояние хранится в адресе страницы (`?cat=…&q=…&sort=…`).
+- **Карточка товара**: описание, характеристики, выбор количества и похожие товары.
+- **Корзина** сохраняется в `localStorage`. Доставка бесплатная от 50 000 ₸. Оформление заказа демонстрационное, оплата не подключена.
+- **Тема**: светлая или тёмная с переключателем в шапке. По умолчанию берётся системная.
+- **Вёрстка mobile first**: две колонки на телефоне, три на планшете, четыре на десктопе.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Команды
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev      # dev-сервер
+npm run build    # проверка типов + сборка в .cloudflare/output
+npm run preview  # просмотр сборки в рантайме Workers
+npm run lint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Деплой
+
+Деплой автоматический: Cloudflare собирает и публикует проект при push в `main`. Вручную деплоить не нужно.
+
+Настройки Worker лежат в `cloudflare.config.ts`.
+
+## Структура
+
+```
+src/
+  data/products.ts     товары и категории
+  cart/                состояние корзины (reducer + context)
+  lib/                 роутер, тема, форматирование цен
+  components/          шапка, карточка товара, счётчик, иконки
+  pages/               каталог, товар, корзина, 404
+public/images/         фото товаров
+```
+
+## Фото
+
+Все фото взяты с [Unsplash](https://unsplash.com) по [лицензии Unsplash](https://unsplash.com/license): бесплатное использование, указание автора не обязательно. Фото обрезаны и сжаты в WebP.
+
+| Файл | Источник |
+| --- | --- |
+| hero.webp | https://images.unsplash.com/photo-1587831990711-23ca6441447b |
+| headphones.webp | https://images.unsplash.com/photo-1505740420928-5e560c06d30e |
+| earbuds.webp | https://images.unsplash.com/photo-1590658268037-6bf12165a8df |
+| speaker.webp | https://images.unsplash.com/photo-1507878566509-a0dbe19677a5 |
+| smartphone.webp | https://images.unsplash.com/photo-1511707171634-5f897ff02aa9 |
+| tablet.webp | https://images.unsplash.com/photo-1561154464-82e9adf32764 |
+| laptop.webp | https://images.unsplash.com/photo-1525547719571-a2d4ac8945e2 |
+| monitor.webp | https://images.unsplash.com/photo-1547658718-1cdaa0852790 |
+| keyboard.webp | https://images.unsplash.com/photo-1618384887929-16ec33fab9ef |
+| mouse.webp | https://images.unsplash.com/photo-1615663245857-ac93bb7c39e7 |
+| smartwatch.webp | https://images.unsplash.com/photo-1579586337278-3befd40fd17a |
+| camera.webp | https://images.unsplash.com/photo-1516035069371-29a1b244cc32 |
+| gamepad.webp | https://images.unsplash.com/photo-1768166210760-9c9a4299c436 |
+
+Бренды и модели товаров вымышлены.
