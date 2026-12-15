@@ -1,4 +1,6 @@
-import { MinusIcon, PlusIcon } from './icons'
+import { MinusIcon, PlusIcon } from 'lucide-react'
+import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
 
 interface QuantityStepperProps {
   value: number
@@ -7,32 +9,44 @@ interface QuantityStepperProps {
   onChange: (value: number) => void
   label: string
   size?: 'md' | 'lg'
+  className?: string
 }
 
-export function QuantityStepper({ value, min = 0, max, onChange, label, size = 'md' }: QuantityStepperProps) {
+export function QuantityStepper({ value, min = 0, max, onChange, label, size = 'md', className }: QuantityStepperProps) {
+  // The border adds 2px, so the inner buttons are 2px smaller than the 44/52px control.
+  const buttonClass = cn('rounded-full', size === 'lg' ? 'size-[50px]' : 'size-[42px]')
+
   return (
-    <div className={`stepper stepper--${size}`} role="group" aria-label={label}>
-      <button
-        type="button"
-        className="stepper__button"
+    <div
+      role="group"
+      aria-label={label}
+      className={cn(
+        'inline-flex items-center justify-between rounded-full border bg-card',
+        size === 'lg' ? 'h-[52px]' : 'h-11',
+        className,
+      )}
+    >
+      <Button
+        variant="ghost"
+        className={buttonClass}
         onClick={() => onChange(value - 1)}
         disabled={value <= min}
         aria-label="Уменьшить количество"
       >
-        <MinusIcon width={18} height={18} />
-      </button>
-      <output className="stepper__value" aria-live="polite">
+        <MinusIcon />
+      </Button>
+      <output className="min-w-7 text-center font-bold tabular-nums" aria-live="polite">
         {value}
       </output>
-      <button
-        type="button"
-        className="stepper__button"
+      <Button
+        variant="ghost"
+        className={buttonClass}
         onClick={() => onChange(value + 1)}
         disabled={value >= max}
         aria-label="Увеличить количество"
       >
-        <PlusIcon width={18} height={18} />
-      </button>
+        <PlusIcon />
+      </Button>
     </div>
   )
 }

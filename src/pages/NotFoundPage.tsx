@@ -1,16 +1,14 @@
-import { Link } from '../components/Link'
-import { useDocumentTitle } from '../lib/useDocumentTitle'
+import { StatePanel } from '@/components/StatePanel'
+import { useDocumentTitle } from '@/lib/useDocumentTitle'
 
 export function NotFoundPage() {
   useDocumentTitle('Страница не найдена')
   return (
-    <div className="state">
-      <span className="state__code">404</span>
-      <h1 className="state__title">Страница не найдена</h1>
-      <p className="muted">Возможно, товар закончился или ссылка устарела.</p>
-      <Link to="/" className="button button--primary">
-        Перейти в каталог
-      </Link>
-    </div>
+    <StatePanel
+      icon={<span className="text-2xl font-black tracking-tighter text-brand">404</span>}
+      title="Страница не найдена"
+      text="Возможно, товар закончился или ссылка устарела."
+      action={{ to: '/', label: 'Перейти в каталог' }}
+    />
   )
 }

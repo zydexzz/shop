@@ -24,15 +24,20 @@ export default function App() {
   return (
     <CartProvider>
       <Header />
-      <main className="container main">
+      <main className="page-container flex-1 pt-4 pb-14">
         <Page />
       </main>
-      <footer className="footer">
-        <div className="container footer__inner">
+      <footer data-slot="site-footer" className="border-t text-sm text-muted-foreground">
+        <div className="page-container flex flex-wrap justify-between gap-x-6 gap-y-2 py-6">
           <span>© {YEAR} Импульс — демо-магазин электроники</span>
           <span>
             Фото:{' '}
-            <a href="https://unsplash.com" target="_blank" rel="noreferrer">
+            <a
+              href="https://unsplash.com"
+              target="_blank"
+              rel="noreferrer"
+              className="text-foreground underline underline-offset-3"
+            >
               Unsplash
             </a>
           </span>
