@@ -14,6 +14,7 @@ export interface Product {
   oldPrice?: number
   rating: number
   reviews: number
+  /** Photo base name: files are public/images/<image>-<width>.webp, see src/lib/images.ts. */
   image: string
   badge?: 'Хит' | 'Новинка'
   stock: number
@@ -39,7 +40,7 @@ export const products: Product[] = [
     oldPrice: 64990,
     rating: 4.8,
     reviews: 214,
-    image: '/images/headphones.webp',
+    image: 'headphones',
     badge: 'Хит',
     stock: 14,
     summary: 'Полноразмерные беспроводные наушники с активным шумоподавлением.',
@@ -61,7 +62,7 @@ export const products: Product[] = [
     price: 29990,
     rating: 4.6,
     reviews: 389,
-    image: '/images/earbuds.webp',
+    image: 'earbuds',
     badge: 'Новинка',
     stock: 32,
     summary: 'Компактные вкладыши с шумоподавлением и беспроводной зарядкой кейса.',
@@ -84,7 +85,7 @@ export const products: Product[] = [
     oldPrice: 39990,
     rating: 4.7,
     reviews: 156,
-    image: '/images/speaker.webp',
+    image: 'speaker',
     stock: 9,
     summary: 'Громкая влагозащищённая колонка для дома, дачи и походов.',
     description:
@@ -106,7 +107,7 @@ export const products: Product[] = [
     oldPrice: 249990,
     rating: 4.7,
     reviews: 512,
-    image: '/images/smartphone.webp',
+    image: 'smartphone',
     badge: 'Хит',
     stock: 21,
     summary: 'Флагман с OLED-экраном 120 Гц и тройной камерой 50 Мп.',
@@ -128,7 +129,7 @@ export const products: Product[] = [
     price: 159990,
     rating: 4.5,
     reviews: 98,
-    image: '/images/tablet.webp',
+    image: 'tablet',
     stock: 6,
     summary: 'Лёгкий планшет для учёбы, кино и заметок от руки.',
     description:
@@ -149,7 +150,7 @@ export const products: Product[] = [
     price: 489990,
     rating: 4.9,
     reviews: 87,
-    image: '/images/laptop.webp',
+    image: 'laptop',
     badge: 'Новинка',
     stock: 4,
     summary: 'Тонкий алюминиевый ноутбук для работы и творчества.',
@@ -172,7 +173,7 @@ export const products: Product[] = [
     oldPrice: 154990,
     rating: 4.6,
     reviews: 143,
-    image: '/images/monitor.webp',
+    image: 'monitor',
     stock: 11,
     summary: '27-дюймовый IPS-монитор с разрешением 2560×1440 и частотой 165 Гц.',
     description:
@@ -193,7 +194,7 @@ export const products: Product[] = [
     price: 42990,
     rating: 4.8,
     reviews: 264,
-    image: '/images/keyboard.webp',
+    image: 'keyboard',
     badge: 'Хит',
     stock: 18,
     summary: 'Компактная клавиатура 75% с горячей заменой переключателей.',
@@ -215,7 +216,7 @@ export const products: Product[] = [
     price: 18990,
     rating: 4.5,
     reviews: 402,
-    image: '/images/mouse.webp',
+    image: 'mouse',
     stock: 40,
     summary: 'Лёгкая беспроводная мышь с точным сенсором для работы и игр.',
     description:
@@ -237,7 +238,7 @@ export const products: Product[] = [
     oldPrice: 89990,
     rating: 4.6,
     reviews: 331,
-    image: '/images/smartwatch.webp',
+    image: 'smartwatch',
     stock: 15,
     summary: 'Часы с AMOLED-экраном, GPS и мониторингом здоровья.',
     description:
@@ -258,7 +259,7 @@ export const products: Product[] = [
     price: 399990,
     rating: 4.9,
     reviews: 64,
-    image: '/images/camera.webp',
+    image: 'camera',
     stock: 3,
     summary: 'Полнокадровая беззеркалка для фото и 4K-видео.',
     description:
@@ -279,7 +280,7 @@ export const products: Product[] = [
     price: 24990,
     rating: 4.4,
     reviews: 177,
-    image: '/images/gamepad.webp',
+    image: 'gamepad',
     badge: 'Новинка',
     stock: 25,
     summary: 'Беспроводной геймпад для ПК, смартфона и консолей.',

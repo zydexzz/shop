@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { CheckIcon, ShoppingCartIcon, Trash2Icon } from 'lucide-react'
 import { deliveryPrice, FREE_DELIVERY_FROM, MAX_QUANTITY, useCart } from '@/cart/cart'
 import { Link } from '@/components/Link'
+import { ProductImage } from '@/components/ProductImage'
 import { QuantityStepper } from '@/components/QuantityStepper'
 import { StatePanel } from '@/components/StatePanel'
 import { Button } from '@/components/ui/button'
@@ -75,11 +76,9 @@ export function CartPage() {
                 tabIndex={-1}
                 aria-hidden="true"
               >
-                <img
-                  src={product.image}
-                  alt=""
-                  width={900}
-                  height={900}
+                <ProductImage
+                  name={product.image}
+                  layout="cart"
                   loading="lazy"
                   decoding="async"
                   className="size-full object-cover"

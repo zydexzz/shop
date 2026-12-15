@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { getCategory, type Product } from '@/data/products'
 import { Link } from './Link'
 import { Price } from './Price'
+import { ProductImage } from './ProductImage'
 import { ProductBadge } from './ProductBadge'
 import { QuantityStepper } from './QuantityStepper'
 import { Rating } from './Rating'
@@ -16,11 +17,9 @@ export function ProductCard({ product }: { product: Product }) {
   return (
     <article className="group flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground transition-[translate,box-shadow,background-color] duration-200 hover:-translate-y-0.5 hover:shadow-lg">
       <Link to={href} className="relative block aspect-square overflow-hidden bg-muted" tabIndex={-1} aria-hidden="true">
-        <img
-          src={product.image}
-          alt=""
-          width={900}
-          height={900}
+        <ProductImage
+          name={product.image}
+          layout="card"
           loading="lazy"
           decoding="async"
           className="size-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"

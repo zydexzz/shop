@@ -6,6 +6,7 @@ import { Link } from '@/components/Link'
 import { Price } from '@/components/Price'
 import { ProductBadge } from '@/components/ProductBadge'
 import { ProductCard } from '@/components/ProductCard'
+import { ProductImage } from '@/components/ProductImage'
 import { QuantityStepper } from '@/components/QuantityStepper'
 import { Rating } from '@/components/Rating'
 import {
@@ -61,11 +62,10 @@ function ProductView({ product }: { product: Product }) {
 
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] md:items-start md:gap-12">
         <div className="relative aspect-square overflow-hidden rounded-lg bg-muted md:sticky md:top-[84px]">
-          <img
-            src={product.image}
+          <ProductImage
+            name={product.image}
+            layout="page"
             alt={product.name}
-            width={900}
-            height={900}
             fetchPriority="high"
             className="size-full object-cover"
           />

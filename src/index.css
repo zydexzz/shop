@@ -59,7 +59,8 @@
   --muted-foreground: #5d6470;
   --accent: #eef0f3;
   --accent-foreground: #0d0f12;
-  --destructive: #e5383b;
+  /* Darker than the old #e5383b so sale and low-stock text pass WCAG AA (4.5:1). */
+  --destructive: #c8232a;
   --border: #e2e5ea;
   --input: #e2e5ea;
   --ring: #2f6bff;
@@ -86,7 +87,7 @@
   --muted-foreground: #9aa2b0;
   --accent: #1c1f26;
   --accent-foreground: #f2f4f7;
-  --destructive: #ff5a5f;
+  --destructive: #ff6b6f;
   --border: #272b34;
   --input: #2c313b;
   --ring: #d4ff3a;

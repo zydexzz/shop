@@ -8,6 +8,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { categories, products, type CategoryId, type Product } from '@/data/products'
 import { formatPrice, plural } from '@/lib/format'
+import { hero } from '@/lib/images'
 import { replaceQuery, useLocation } from '@/lib/router'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
 
@@ -58,14 +59,19 @@ export function CatalogPage() {
   return (
     <>
       <section className="relative isolate flex min-h-[380px] items-end overflow-hidden rounded-lg bg-neutral-900 md:min-h-[440px] md:items-center">
-        <img
-          className="absolute inset-0 -z-20 size-full object-cover"
-          src="/images/hero.webp"
-          alt=""
-          width={1600}
-          height={900}
-          fetchPriority="high"
-        />
+        <picture>
+          <source media={hero.mobileMedia} srcSet={hero.mobileSrcSet} sizes={hero.mobileSizes} width={900} height={900} />
+          <img
+            className="absolute inset-0 -z-20 size-full object-cover"
+            src={hero.src}
+            srcSet={hero.srcSet}
+            sizes={hero.sizes}
+            alt=""
+            width={1600}
+            height={900}
+            fetchPriority="high"
+          />
+        </picture>
         <div className="absolute inset-0 -z-10 bg-linear-to-b from-black/5 via-black/55 to-black/85 md:bg-linear-to-r md:from-black/85 md:to-black/5" />
         <div className="flex max-w-[560px] flex-col items-start gap-3 p-6 text-white md:p-12">
           <p className="rounded-full bg-white/15 px-3 py-1 text-[0.8125rem] font-semibold backdrop-blur-sm">
