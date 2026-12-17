@@ -6,15 +6,19 @@ import {
   type ConsultantCall,
   type ConsultantErrorResponse,
   type ConsultantResponse,
+  type OrderDraft,
 } from '../src/lib/consultant-api.ts'
 import {
   calcCartTotal,
   calcCartTotalTool,
   findProducts,
   findProductsTool,
+  prepareOrder,
+  prepareOrderTool,
   tools,
   validateCalcCartTotalArgs,
   validateFindProductsArgs,
+  validatePrepareOrderArgs,
 } from './catalog.ts'
 
 /** Free-tier Workers AI model with function calling. Do not swap for another model without checking its price. */
@@ -31,6 +35,7 @@ const SYSTEM_PROMPT = `Ты — консультант интернет-мага
 - Отвечай по-русски, коротко и дружелюбно, простым текстом без Markdown: без звёздочек, решёток и таблиц. Перечисляй товары строками, которые начинаются с «— ». Называй не больше 5 товаров.
 - Названия товаров, цены, скидки, наличие, суммы и условия доставки бери только из результатов функций в этом ответе. Не придумывай их и не бери из своих знаний или прошлых сообщений: если нужны данные, вызови функцию. Не добавляй условий, которых нет в результате (сроков, городов, способов доставки).
 - find_products ищет товары. calc_cart_total считает сумму нескольких товаров и бесплатную доставку: передавай ей точные названия из каталога, а если не знаешь их, сначала вызови find_products.
+- prepare_order собирает черновик заказа, когда покупатель хочет купить или заказать товары. Передавай точные названия из каталога и количество. Черновик покажется карточкой под твоим ответом со всеми товарами и ценами, поэтому не перечисляй их: в одном-двух предложениях назови итог и скажи, что заказ соберётся в корзине, только когда покупатель сам нажмёт кнопку «Собрать заказ в корзине». Никогда не говори, что заказ оформлен или отправлен.
 - Если функция ничего не нашла (пустой список, not_found или ambiguous), прямо скажи, что в каталоге ничего не нашлось или что название нужно уточнить.
 - Если функция вернула ошибку, исправь аргументы и вызови её снова.
 - Цены пиши с пробелами между тысячами и знаком ₸, например 54 990 ₸.
@@ -65,6 +70,9 @@ function toPlainText(text: string): string {
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/^\s*[*-]\s+/gm, '— ')
     .replace(/^#+\s*/gm, '')
+    // The chat history marks drafts as "[Черновик заказа: …]"; the model sometimes copies that line.
+    .replace(/^\s*\[Черновик заказа:.*\]\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
 
@@ -89,7 +97,7 @@ function ignoredNote(ignored: string[]): string | undefined {
 }
 
 /** Runs one function call from the model: checks the arguments, runs the code, logs the result. */
-function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; sentArguments: string } {
+function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; sentArguments: string; draft?: OrderDraft } {
   const name = typeof call.function?.name === 'string' ? call.function.name : String(call.function?.name ?? '')
   const rawArguments =
     typeof call.function?.arguments === 'string' ? call.function.arguments : JSON.stringify(call.function?.arguments ?? null)
@@ -103,8 +111,8 @@ function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; se
     return { log, result: { error }, sentArguments }
   }
 
-  if (name !== findProductsTool.function.name && name !== calcCartTotalTool.function.name) {
-    return reject(`Неизвестная функция. Доступны только ${tools.map((tool) => tool.function.name).join(' и ')}.`)
+  if (!tools.some((tool) => tool.function.name === name)) {
+    return reject(`Неизвестная функция. Доступны только ${tools.map((tool) => tool.function.name).join(', ')}.`)
   }
   if (parseError) return reject(parseError)
 
@@ -117,6 +125,18 @@ function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; se
     return { log, result: { count: found.length, products: found, ...(log.note ? { note: log.note } : {}) }, sentArguments }
   }
 
+  if (name === prepareOrderTool.function.name) {
+    const validation = validatePrepareOrderArgs(args)
+    if (!validation.ok) return reject(validation.error)
+    const outcome = prepareOrder(validation.value)
+    if (!outcome.ok) return reject(outcome.error)
+    log.count = outcome.draft.units
+    log.summary = outcome.summary
+    log.note = ignoredNote(validation.ignored)
+    return { log, result: outcome.result, sentArguments, draft: outcome.draft }
+  }
+
+  if (name !== calcCartTotalTool.function.name) return reject('Неизвестная функция.')
   const validation = validateCalcCartTotalArgs(args)
   if (!validation.ok) return reject(validation.error)
   const { result, count, summary, note } = calcCartTotal(validation.value)
@@ -160,6 +180,7 @@ async function runModel(ai: AiBinding, input: Record<string, unknown>): Promise<
 async function converse(ai: AiBinding, base: Message[], calls: ConsultantCall[], requireTool: boolean) {
   const messages = [...base]
   const results: unknown[] = []
+  let draft: OrderDraft | undefined
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const lastRound = round === MAX_ROUNDS - 1
@@ -181,7 +202,7 @@ async function converse(ai: AiBinding, base: Message[], calls: ConsultantCall[],
       let answer = toPlainText(message?.content ?? '')
       // The answer hit MAX_TOKENS: show that it was cut instead of ending mid-word silently.
       if (answer && choice?.finish_reason === 'length') answer += '…'
-      return { answer, results }
+      return { answer, results, draft }
     }
 
     const handled = toolCalls.map((call) => ({ call, ...runToolCall(call) }))
@@ -194,13 +215,14 @@ async function converse(ai: AiBinding, base: Message[], calls: ConsultantCall[],
         function: { name: log.name, arguments: sentArguments },
       })),
     })
-    for (const { call, log, result } of handled) {
+    for (const { call, log, result, draft: callDraft } of handled) {
+      if (callDraft) draft = callDraft
       calls.push(log)
       results.push(result)
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
     }
   }
-  return { answer: '', results }
+  return { answer: '', results, draft }
 }
 
 const PRICE_PATTERN = /(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*(?:₸|тг\b|тенге)/giu
@@ -287,7 +309,7 @@ export async function handleConsultant(request: Request, ai: AiBinding): Promise
     const first = await converse(ai, messages, calls, false)
     const unknown = first.answer ? unverifiedPrices(first.answer, question, first.results) : []
     if (unknown.length === 0) {
-      return json({ answer: first.answer || FALLBACK_ANSWER, calls })
+      return json({ answer: first.answer || FALLBACK_ANSWER, draft: first.draft, calls })
     }
 
     // The model named prices no function returned in this answer (made up, or copied from
@@ -303,7 +325,7 @@ export async function handleConsultant(request: Request, ai: AiBinding): Promise
     ]
     const retry = await converse(ai, retryMessages, calls, true)
     if (retry.answer && unverifiedPrices(retry.answer, question, retry.results).length === 0) {
-      return json({ answer: retry.answer, notice, calls })
+      return json({ answer: retry.answer, draft: retry.draft, notice, calls })
     }
     return json({
       answer: 'Не получилось проверить цены по каталогу. Попробуйте спросить точнее, например: «покажи наушники до 40 000 ₸».',

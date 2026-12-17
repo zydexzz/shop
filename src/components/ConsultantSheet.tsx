@@ -3,6 +3,9 @@ import { CircleAlertIcon, LoaderCircleIcon, RotateCcwIcon, SendHorizontalIcon } 
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
+import { useCart } from '@/cart/cart'
+import { navigate } from '@/lib/router'
+import { OrderDraftCard } from './OrderDraftCard'
 import {
   CONSULTANT_ENDPOINT,
   MAX_HISTORY_ANSWER_LENGTH,
@@ -12,6 +15,7 @@ import {
   type ConsultantCall,
   type ConsultantErrorResponse,
   type ConsultantResponse,
+  type OrderDraft,
 } from '@/lib/consultant-api'
 import { plural } from '@/lib/format'
 
@@ -31,6 +35,10 @@ interface Exchange {
   error?: string
   /** The code rejected the model's first answer and asked again. */
   notice?: string
+  /** Order draft from prepare_order, with buttons while it is the latest one. */
+  draft?: OrderDraft
+  /** The customer pressed the button and the draft went into the cart. */
+  draftAdded?: boolean
   calls: ConsultantCall[]
 }
 
@@ -41,6 +49,14 @@ interface ConsultantSheetProps {
   triggerRef: RefObject<HTMLButtonElement | null>
 }
 
+/** The answer plus what was in its draft (names and quantities only), so "убери клавиатуру" makes sense later. */
+function withDraft(exchange: Exchange): string {
+  const answer = exchange.answer ?? ''
+  if (!exchange.draft) return answer
+  const lines = exchange.draft.items.map((item) => `${item.name} × ${item.quantity}`).join('; ')
+  return `${answer}\n[Черновик заказа: ${lines}${exchange.draftAdded ? '; покупатель добавил его в корзину' : ''}]`
+}
+
 /** Earlier answered questions, sent with the next one so the model knows what "эти два" refers to. */
 function toHistory(exchanges: Exchange[]): ChatTurn[] {
   return exchanges
@@ -48,7 +64,7 @@ function toHistory(exchanges: Exchange[]): ChatTurn[] {
     .slice(-MAX_HISTORY_MESSAGES / 2)
     .flatMap((exchange) => [
       { role: 'user' as const, content: exchange.question },
-      { role: 'assistant' as const, content: (exchange.answer ?? '').slice(0, MAX_HISTORY_ANSWER_LENGTH) },
+      { role: 'assistant' as const, content: withDraft(exchange).slice(0, MAX_HISTORY_ANSWER_LENGTH) },
     ])
 }
 
@@ -82,6 +98,23 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
   }, [exchanges, open])
 
   const loading = exchanges.some((exchange) => exchange.state === 'loading')
+  const { add } = useCart()
+  // Only the newest draft can be put into the cart; older ones are shown as outdated.
+  const latestDraftId = exchanges.findLast((exchange) => exchange.draft)?.id
+
+  /** The only way an order gets assembled: the customer's own click on the draft card. */
+  function confirmDraft(exchange: Exchange) {
+    if (!exchange.draft || exchange.draftAdded || exchange.id !== latestDraftId) return
+    for (const item of exchange.draft.items) add(item.id, item.quantity)
+    update(exchange.id, { draftAdded: true })
+    onOpenChange(false)
+    navigate('/cart')
+  }
+
+  function editDraft() {
+    setQuestion('Измени заказ: ')
+    textareaRef.current?.focus()
+  }
   const trimmed = question.trim()
 
   function update(id: number, patch: Partial<Exchange>) {
@@ -113,7 +146,7 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
         })
         return
       }
-      update(id, { state: 'done', answer: data.answer, notice: data.notice, calls: data.calls })
+      update(id, { state: 'done', answer: data.answer, notice: data.notice, draft: data.draft, calls: data.calls })
     } catch {
       if (controller.signal.aborted) return
       update(id, { state: 'error', error: 'Нет связи с магазином. Проверьте интернет и попробуйте ещё раз.' })
@@ -215,6 +248,15 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
                       <CircleAlertIcon className="mt-0.5 size-[18px] shrink-0" aria-hidden="true" />
                       {exchange.error}
                     </p>
+                  )}
+
+                  {exchange.state === 'done' && exchange.draft && (
+                    <OrderDraftCard
+                      draft={exchange.draft}
+                      state={exchange.draftAdded ? 'added' : exchange.id === latestDraftId ? 'active' : 'outdated'}
+                      onConfirm={() => confirmDraft(exchange)}
+                      onEdit={editDraft}
+                    />
                   )}
 
                   {exchange.state !== 'loading' && <CallLog calls={exchange.calls} notice={exchange.notice} />}

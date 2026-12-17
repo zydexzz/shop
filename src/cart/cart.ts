@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'react'
 import { getProduct, type Product } from '../data/products'
 
-export { DELIVERY_PRICE, deliveryPrice, FREE_DELIVERY_FROM } from './delivery'
+import { MAX_QUANTITY } from './rules'
+
+export { DELIVERY_PRICE, deliveryPrice, FREE_DELIVERY_FROM, MAX_QUANTITY } from './rules'
 
 /** productId → quantity */
 export type CartState = Record<string, number>
@@ -28,8 +30,6 @@ export interface CartContextValue {
   remove: (id: string) => void
   clear: () => void
 }
-
-export const MAX_QUANTITY = 10
 
 const STORAGE_KEY = 'impulse-cart'
 

@@ -1,6 +1,7 @@
-import { DELIVERY_PRICE, deliveryPrice, FREE_DELIVERY_FROM } from '../src/cart/delivery.ts'
+import { DELIVERY_PRICE, deliveryPrice, FREE_DELIVERY_FROM, MAX_QUANTITY } from '../src/cart/rules.ts'
 import { categories, products, type CategoryId, type Product } from '../src/data/products.ts'
 import { formatPrice } from '../src/lib/format.ts'
+import type { OrderDraft } from '../src/lib/consultant-api.ts'
 
 /** What each category holds, so the model can map "наушники" or "камера" to a category id. */
 const categoryHints: Record<CategoryId, string> = {
@@ -61,7 +62,34 @@ export const calcCartTotalTool = {
   },
 } as const
 
-export const tools = [findProductsTool, calcCartTotalTool]
+export const prepareOrderTool = {
+  type: 'function',
+  function: {
+    name: 'prepare_order',
+    description:
+      'Собирает черновик заказа: товары, количество, цены, скидки, доставку и итог. Вызывай, когда покупатель хочет купить, заказать или оформить товары. Сам заказ не оформляет: покупатель подтверждает его кнопкой под черновиком. Не вызывай для поиска товаров и приветствий',
+    parameters: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          description: 'Товары заказа: точное название из каталога и количество штук',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Название товара из каталога, например "Геймпад Volt Pad"' },
+              quantity: { type: 'integer', description: `Количество штук, от 1 до ${MAX_QUANTITY}` },
+            },
+            required: ['name', 'quantity'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+} as const
+
+export const tools = [findProductsTool, calcCartTotalTool, prepareOrderTool]
 
 type Validation<T> = { ok: true; value: T; ignored: string[] } | { ok: false; error: string }
 
@@ -228,4 +256,118 @@ export function calcCartTotal(names: string[]) {
   ]
 
   return { result, count: units, summary, note: problems.length > 0 ? problems.join('; ') : undefined }
+}
+
+/* ---------- prepare_order ---------- */
+
+export interface OrderRequestItem {
+  name: string
+  quantity: number
+}
+
+/** Checks the parsed arguments of prepare_order: a list of {name, quantity}. */
+export function validatePrepareOrderArgs(args: Record<string, unknown>): Validation<OrderRequestItem[]> {
+  const ignored = extraFields(args, ['items'])
+  const items = args.items
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: 'items должен быть непустым списком вида [{"name": "Геймпад Volt Pad", "quantity": 1}].' }
+  }
+  if (items.length > MAX_CART_NAMES) {
+    return { ok: false, error: `Слишком много позиций: не больше ${MAX_CART_NAMES}.` }
+  }
+  const value: OrderRequestItem[] = []
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'Каждый элемент items должен быть объектом {"name": ..., "quantity": ...}.' }
+    }
+    const { name, quantity } = item as Record<string, unknown>
+    if (typeof name !== 'string' || name.trim() === '' || name.length > 120) {
+      return { ok: false, error: 'У каждой позиции должно быть название товара (name).' }
+    }
+    const count = quantity === undefined ? 1 : typeof quantity === 'string' ? Number(quantity) : quantity
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+      return { ok: false, error: `Количество для «${name}» должно быть целым числом от 1, получено ${JSON.stringify(quantity)}.` }
+    }
+    value.push({ name: name.trim(), quantity: count })
+  }
+  return { ok: true, value, ignored }
+}
+
+type DraftOutcome =
+  | { ok: true; draft: OrderDraft; result: Record<string, unknown>; summary: string }
+  | { ok: false; error: string }
+
+/**
+ * The calculation behind prepare_order. A draft is made only when every line matches one product
+ * and its quantity fits the cart rules; otherwise the model gets an error to fix or to ask about.
+ */
+export function prepareOrder(request: OrderRequestItem[]): DraftOutcome {
+  const lines = new Map<string, { product: Product; quantity: number }>()
+  const problems: string[] = []
+
+  for (const { name, quantity } of request) {
+    const match = matchProduct(name)
+    if (match === null) problems.push(`«${name}» нет в каталоге`)
+    else if ('options' in match) problems.push(`«${name}» подходит к нескольким товарам: ${match.options.join(', ')}`)
+    else {
+      const line = lines.get(match.product.id)
+      if (line) line.quantity += quantity
+      else lines.set(match.product.id, { product: match.product, quantity })
+    }
+  }
+  for (const { product, quantity } of lines.values()) {
+    const limit = Math.min(MAX_QUANTITY, product.stock)
+    if (quantity > limit) {
+      problems.push(
+        `${product.name}: можно не больше ${limit} шт. (${limit === product.stock ? `в наличии ${product.stock}` : `не больше ${MAX_QUANTITY} в одном заказе`})`,
+      )
+    }
+  }
+  if (problems.length > 0) {
+    return { ok: false, error: `Черновик не собран: ${problems.join('; ')}. Уточни у покупателя и вызови prepare_order снова.` }
+  }
+
+  const items = [...lines.values()].map(({ product, quantity }) => ({
+    id: product.id,
+    name: product.name,
+    price: product.price,
+    ...(product.oldPrice && product.oldPrice > product.price ? { oldPrice: product.oldPrice } : {}),
+    quantity,
+    sum: product.price * quantity,
+  }))
+  const units = items.reduce((sum, item) => sum + item.quantity, 0)
+  const subtotal = items.reduce((sum, item) => sum + item.sum, 0)
+  const savings = items.reduce((sum, item) => sum + (item.oldPrice ? (item.oldPrice - item.price) * item.quantity : 0), 0)
+  const delivery = deliveryPrice(subtotal)
+  const draft: OrderDraft = {
+    items,
+    units,
+    subtotal,
+    savings,
+    delivery,
+    freeDeliveryFrom: FREE_DELIVERY_FROM,
+    leftForFreeDelivery: delivery > 0 ? FREE_DELIVERY_FROM - subtotal : 0,
+    total: subtotal + delivery,
+  }
+
+  const result = {
+    status: 'draft',
+    note: 'Это только черновик, заказ НЕ оформлен. Покупатель видит его карточкой под твоим ответом и сам решает, нажать ли «Собрать заказ в корзине». Не говори, что заказ оформлен.',
+    items: items.map(({ name, price, oldPrice, quantity, sum }) => ({
+      name,
+      price_kzt: price,
+      ...(oldPrice ? { old_price_kzt: oldPrice } : {}),
+      quantity,
+      sum_kzt: sum,
+    })),
+    units,
+    subtotal_kzt: subtotal,
+    savings_kzt: savings,
+    delivery_kzt: delivery,
+    free_delivery: delivery === 0,
+    ...(delivery > 0 ? { left_for_free_delivery_kzt: draft.leftForFreeDelivery } : {}),
+    total_kzt: draft.total,
+  }
+  const summary = `итого ${formatPrice(draft.total)}, доставка ${delivery === 0 ? 'бесплатная' : formatPrice(delivery)}`
+  return { ok: true, draft, result, summary }
 }
