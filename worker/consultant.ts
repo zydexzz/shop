@@ -129,6 +129,31 @@ function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; se
 const FALLBACK_ANSWER = 'Не получилось сформулировать ответ. Попробуйте переспросить.'
 
 /**
+ * Most model calls take 0.5–3 s, but now and then one hangs in Workers AI for 15–75 s with the same
+ * tiny output. Such a call is abandoned after MODEL_TIMEOUT_MS and sent again once.
+ */
+const MODEL_TIMEOUT_MS = 8000
+
+class ModelTimeout extends Error {}
+
+async function runModel(ai: AiBinding, input: Record<string, unknown>): Promise<unknown> {
+  for (let attempt = 1; ; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new ModelTimeout('Workers AI did not answer in time')), MODEL_TIMEOUT_MS)
+    })
+    try {
+      return await Promise.race([ai.run(MODEL, input), timeout])
+    } catch (error) {
+      if (!(error instanceof ModelTimeout) || attempt >= 2) throw error
+      console.warn(`consultant: model call took over ${MODEL_TIMEOUT_MS} ms, retrying`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+/**
  * One model conversation: up to MAX_ROUNDS turns with function calls, then a final text answer.
  * Calls are appended to `calls`; `results` are this conversation's function results.
  */
@@ -138,7 +163,7 @@ async function converse(ai: AiBinding, base: Message[], calls: ConsultantCall[],
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const lastRound = round === MAX_ROUNDS - 1
-    const completion = (await ai.run(MODEL, {
+    const completion = (await runModel(ai, {
       messages,
       tools,
       tool_choice: lastRound ? 'none' : requireTool && round === 0 ? 'required' : 'auto',
