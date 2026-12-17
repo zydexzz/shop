@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react'
 import { getProduct, type Product } from '../data/products'
 
+export { DELIVERY_PRICE, deliveryPrice, FREE_DELIVERY_FROM } from './delivery'
+
 /** productId → quantity */
 export type CartState = Record<string, number>
 
@@ -27,8 +29,6 @@ export interface CartContextValue {
   clear: () => void
 }
 
-export const FREE_DELIVERY_FROM = 50000
-export const DELIVERY_PRICE = 2490
 export const MAX_QUANTITY = 10
 
 const STORAGE_KEY = 'impulse-cart'
@@ -80,10 +80,6 @@ export function saveCart(state: CartState) {
   } catch {
     // Storage can be unavailable (private mode, quota): the cart still works in memory.
   }
-}
-
-export function deliveryPrice(subtotal: number): number {
-  return subtotal === 0 || subtotal >= FREE_DELIVERY_FROM ? 0 : DELIVERY_PRICE
 }
 
 export const CartContext = createContext<CartContextValue | null>(null)

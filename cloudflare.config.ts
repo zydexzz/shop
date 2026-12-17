@@ -4,13 +4,18 @@ export default defineConfig({
   worker: {
     name: 'shop',
     compatibilityDate: '2026-12-08',
-    // Runs only for requests that match no static file; see worker/index.ts.
+    // Serves /api/* and requests that match no static file; see worker/index.ts.
     entrypoint: './worker/index.ts',
     env: {
       ASSETS: bindings.assets(),
+      // Workers AI for the shop consultant. In local dev it calls the real
+      // Cloudflare service (there is no local model), so `npm run dev` needs a login.
+      AI: bindings.ai({ dev: { remote: true } }),
     },
     assets: {
       notFoundHandling: 'single-page-application',
+      // API requests always go to the Worker, even browser navigations.
+      runWorkerFirst: ['/api/*'],
     },
   },
 })

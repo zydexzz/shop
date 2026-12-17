@@ -4,6 +4,7 @@ import { useCart } from '@/cart/cart'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { useTheme } from '@/lib/theme'
+import { Consultant } from './Consultant'
 import { Link } from './Link'
 
 export function Header() {
@@ -29,6 +30,8 @@ export function Header() {
           <Button variant="outline" size="icon" onClick={toggle} aria-label={nextThemeLabel} title={nextThemeLabel}>
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </Button>
+
+          <Consultant />
 
           <Link
             to="/cart"
