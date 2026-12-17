@@ -39,6 +39,8 @@ export interface ConsultantCall {
 
 export interface ConsultantResponse {
   answer: string
+  /** Set when the code rejected the model's first answer (e.g. prices not from the functions) and asked again. */
+  notice?: string
   /** Empty when the model answered without calling a function. */
   calls: ConsultantCall[]
 }

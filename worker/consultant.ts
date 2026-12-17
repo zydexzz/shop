@@ -126,6 +126,84 @@ function runToolCall(call: ToolCall): { log: ConsultantCall; result: unknown; se
   return { log, result, sentArguments }
 }
 
+const FALLBACK_ANSWER = 'Не получилось сформулировать ответ. Попробуйте переспросить.'
+
+/**
+ * One model conversation: up to MAX_ROUNDS turns with function calls, then a final text answer.
+ * Calls are appended to `calls`; `results` are this conversation's function results.
+ */
+async function converse(ai: AiBinding, base: Message[], calls: ConsultantCall[], requireTool: boolean) {
+  const messages = [...base]
+  const results: unknown[] = []
+
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const lastRound = round === MAX_ROUNDS - 1
+    const completion = (await ai.run(MODEL, {
+      messages,
+      tools,
+      tool_choice: lastRound ? 'none' : requireTool && round === 0 ? 'required' : 'auto',
+      temperature: 0.2,
+      max_completion_tokens: MAX_TOKENS,
+      // Reasoning is on by default for this model: it adds ~20 s and eats the token budget.
+      chat_template_kwargs: { enable_thinking: false },
+    })) as ChatCompletion
+
+    const choice = completion.choices?.[0]
+    const message = choice?.message
+    const toolCalls = lastRound ? [] : (message?.tool_calls ?? []).filter((call) => call.type === 'function')
+
+    if (toolCalls.length === 0) {
+      let answer = toPlainText(message?.content ?? '')
+      // The answer hit MAX_TOKENS: show that it was cut instead of ending mid-word silently.
+      if (answer && choice?.finish_reason === 'length') answer += '…'
+      return { answer, results }
+    }
+
+    const handled = toolCalls.map((call) => ({ call, ...runToolCall(call) }))
+    messages.push({
+      role: 'assistant',
+      content: message?.content ?? '',
+      tool_calls: handled.map(({ call, log, sentArguments }) => ({
+        id: call.id,
+        type: 'function',
+        function: { name: log.name, arguments: sentArguments },
+      })),
+    })
+    for (const { call, log, result } of handled) {
+      calls.push(log)
+      results.push(result)
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
+    }
+  }
+  return { answer: '', results }
+}
+
+const PRICE_PATTERN = /(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*(?:₸|тг\b|тенге)/giu
+const NUMBER_PATTERN = /\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+/gu
+
+function toNumber(text: string): number {
+  return Number(text.replace(/[ \u00a0\u202f]/g, ''))
+}
+
+function formatKzt(value: number): string {
+  return `${new Intl.NumberFormat('ru-RU').format(value).replace(/\u00a0/g, ' ')} ₸`
+}
+
+function collectNumbers(value: unknown, into: Set<number>) {
+  if (typeof value === 'number') into.add(value)
+  else if (Array.isArray(value)) value.forEach((item) => collectNumbers(item, into))
+  else if (value && typeof value === 'object') Object.values(value).forEach((item) => collectNumbers(item, into))
+}
+
+/** Prices in the answer that neither a function result of this answer nor the question contains. */
+function unverifiedPrices(answer: string, question: string, results: unknown[]): number[] {
+  const allowed = new Set<number>()
+  collectNumbers(results, allowed)
+  for (const match of question.matchAll(NUMBER_PATTERN)) allowed.add(toNumber(match[0]))
+  const unknown = [...answer.matchAll(PRICE_PATTERN)].map((match) => toNumber(match[1])).filter((price) => !allowed.has(price))
+  return [...new Set(unknown)]
+}
+
 /** Checks earlier chat messages: alternating user → assistant pairs, within length limits. */
 function readHistory(value: unknown): { ok: true; turns: ChatTurn[] } | { ok: false; error: string } {
   if (value === undefined || value === null) return { ok: true, turns: [] }
@@ -181,51 +259,34 @@ export async function handleConsultant(request: Request, ai: AiBinding): Promise
   const calls: ConsultantCall[] = []
 
   try {
-    for (let round = 0; round < MAX_ROUNDS; round++) {
-      const lastRound = round === MAX_ROUNDS - 1
-      const completion = (await ai.run(MODEL, {
-        messages,
-        tools,
-        tool_choice: lastRound ? 'none' : 'auto',
-        temperature: 0.2,
-        max_completion_tokens: MAX_TOKENS,
-        // Reasoning is on by default for this model: it adds ~20 s and eats the token budget.
-        chat_template_kwargs: { enable_thinking: false },
-      })) as ChatCompletion
-
-      const choice = completion.choices?.[0]
-      const message = choice?.message
-      const toolCalls = lastRound ? [] : (message?.tool_calls ?? []).filter((call) => call.type === 'function')
-
-      if (toolCalls.length === 0) {
-        let answer = toPlainText(message?.content ?? '')
-        // The answer hit MAX_TOKENS: show that it was cut instead of ending mid-word silently.
-        if (answer && choice?.finish_reason === 'length') answer += '…'
-        return json({
-          answer: answer || 'Не получилось сформулировать ответ. Попробуйте переспросить.',
-          calls,
-        })
-      }
-
-      const handled = toolCalls.map((call) => ({ call, ...runToolCall(call) }))
-      messages.push({
-        role: 'assistant',
-        content: message?.content ?? '',
-        tool_calls: handled.map(({ call, log, sentArguments }) => ({
-          id: call.id,
-          type: 'function',
-          function: { name: log.name, arguments: sentArguments },
-        })),
-      })
-      for (const { call, log, result } of handled) {
-        calls.push(log)
-        messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
-      }
+    const first = await converse(ai, messages, calls, false)
+    const unknown = first.answer ? unverifiedPrices(first.answer, question, first.results) : []
+    if (unknown.length === 0) {
+      return json({ answer: first.answer || FALLBACK_ANSWER, calls })
     }
+
+    // The model named prices no function returned in this answer (made up, or copied from
+    // earlier messages). Ask again, this time a function call is required.
+    const notice = `Первый ответ отклонён: цены ${unknown.map(formatKzt).join(', ')} не из результатов функций. Модель ответила заново с обязательным вызовом функции.`
+    // This model does not always honour tool_choice "required", so the retry also says it in words.
+    const retryMessages: Message[] = [
+      ...messages.slice(0, -1),
+      {
+        role: 'user',
+        content: `${question.trim()}\n\n(Магазин: прошлый ответ отклонён, в нём были цены не из каталога. Сначала вызови find_products или calc_cart_total и отвечай только по их результату.)`,
+      },
+    ]
+    const retry = await converse(ai, retryMessages, calls, true)
+    if (retry.answer && unverifiedPrices(retry.answer, question, retry.results).length === 0) {
+      return json({ answer: retry.answer, notice, calls })
+    }
+    return json({
+      answer: 'Не получилось проверить цены по каталогу. Попробуйте спросить точнее, например: «покажи наушники до 40 000 ₸».',
+      notice: 'Оба ответа модели содержали цены не из результатов функций, поэтому они не показаны.',
+      calls,
+    })
   } catch (error) {
     console.error('consultant: Workers AI call failed', error)
     return json({ error: 'Консультант сейчас недоступен. Попробуйте чуть позже.', calls }, 502)
   }
-
-  return json({ error: 'Консультант не смог ответить. Попробуйте переспросить.', calls }, 502)
 }

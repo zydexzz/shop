@@ -29,6 +29,8 @@ interface Exchange {
   state: 'loading' | 'done' | 'error'
   answer?: string
   error?: string
+  /** The code rejected the model's first answer and asked again. */
+  notice?: string
   calls: ConsultantCall[]
 }
 
@@ -111,7 +113,7 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
         })
         return
       }
-      update(id, { state: 'done', answer: data.answer, calls: data.calls })
+      update(id, { state: 'done', answer: data.answer, notice: data.notice, calls: data.calls })
     } catch {
       if (controller.signal.aborted) return
       update(id, { state: 'error', error: 'Нет связи с магазином. Проверьте интернет и попробуйте ещё раз.' })
@@ -215,7 +217,7 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
                     </p>
                   )}
 
-                  {exchange.state !== 'loading' && <CallLog calls={exchange.calls} />}
+                  {exchange.state !== 'loading' && <CallLog calls={exchange.calls} notice={exchange.notice} />}
                 </li>
               ))}
             </ol>
@@ -258,10 +260,13 @@ export default function ConsultantSheet({ open, onOpenChange, triggerRef }: Cons
 }
 
 /** Which function the model asked for, with which arguments, and what the code returned. */
-function CallLog({ calls }: { calls: ConsultantCall[] }) {
+function CallLog({ calls, notice }: { calls: ConsultantCall[]; notice?: string }) {
   return (
     <section aria-label="Журнал вызовов функций" className="flex flex-col gap-2">
       <h3 className="text-xs font-bold tracking-wide text-muted-foreground uppercase">Журнал</h3>
+      {notice && (
+        <p className="rounded-xl bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{notice}</p>
+      )}
       {calls.length === 0 ? (
         <p className="rounded-xl border border-dashed px-3 py-2 font-mono text-[13px] text-muted-foreground">
           без функции
