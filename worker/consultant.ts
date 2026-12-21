@@ -36,6 +36,7 @@ const SYSTEM_PROMPT = `Ты — консультант интернет-мага
 - Названия товаров, цены, скидки, наличие, суммы и условия доставки бери только из результатов функций в этом ответе. Не придумывай их и не бери из своих знаний или прошлых сообщений: если нужны данные, вызови функцию. Не добавляй условий, которых нет в результате (сроков, городов, способов доставки).
 - find_products ищет товары. calc_cart_total считает сумму нескольких товаров и бесплатную доставку: передавай ей точные названия из каталога, а если не знаешь их, сначала вызови find_products.
 - prepare_order собирает черновик заказа, когда покупатель хочет купить или заказать товары. Передавай точные названия из каталога и количество. Черновик покажется карточкой под твоим ответом со всеми товарами и ценами, поэтому не перечисляй их: в одном-двух предложениях назови итог и скажи, что заказ соберётся в корзине, только когда покупатель сам нажмёт кнопку «Собрать заказ в корзине». Никогда не говори, что заказ оформлен или отправлен.
+- Черновик меняется только новым вызовом prepare_order. Если покупатель меняет количество или состав («лучше три», «убери мышь», «добавь ещё»), вызови prepare_order заново со всеми товарами, которые должны остаться. calc_cart_total черновик не меняет. Не говори, что что-то добавил, заменил или убрал, если не вызвал prepare_order в этом ответе.
 - Если функция ничего не нашла (пустой список, not_found или ambiguous), прямо скажи, что в каталоге ничего не нашлось или что название нужно уточнить.
 - Если функция вернула ошибку, исправь аргументы и вызови её снова.
 - Цены пиши с пробелами между тысячами и знаком ₸, например 54 990 ₸.
@@ -251,6 +252,21 @@ function unverifiedPrices(answer: string, question: string, results: unknown[]):
   return [...new Set(unknown)]
 }
 
+/** "Заменил", "добавила", "обновлён": the answer says the order draft was changed. */
+const DRAFT_CHANGE_PATTERN =
+  /(?<!\p{L})(?:(?:собра|замени|измени|поменя|обнови|добави|исправи|убра)ла?|(?:собран|замен[её]н|измен[её]н|обновл[её]н|добавл[её]н)[аоы]?)(?!\p{L})/iu
+
+/** Why the shop must not show this answer; an empty list means it is fine. */
+function answerProblems(question: string, turn: { answer: string; results: unknown[]; draft?: OrderDraft }): string[] {
+  const problems: string[] = []
+  const prices = unverifiedPrices(turn.answer, question, turn.results)
+  if (prices.length > 0) problems.push(`цены ${prices.map(formatKzt).join(', ')} не из результатов функций`)
+  if (!turn.draft && DRAFT_CHANGE_PATTERN.test(turn.answer)) {
+    problems.push('сказано, что черновик изменён, но функция prepare_order его не собрала')
+  }
+  return problems
+}
+
 /** Checks earlier chat messages: alternating user → assistant pairs, within length limits. */
 function readHistory(value: unknown): { ok: true; turns: ChatTurn[] } | { ok: false; error: string } {
   if (value === undefined || value === null) return { ok: true, turns: [] }
@@ -307,29 +323,36 @@ export async function handleConsultant(request: Request, ai: AiBinding): Promise
 
   try {
     const first = await converse(ai, messages, calls, false)
-    const unknown = first.answer ? unverifiedPrices(first.answer, question, first.results) : []
-    if (unknown.length === 0) {
+    const problems = answerProblems(question, first)
+    if (problems.length === 0) {
       return json({ answer: first.answer || FALLBACK_ANSWER, draft: first.draft, calls })
     }
 
-    // The model named prices no function returned in this answer (made up, or copied from
-    // earlier messages). Ask again, this time a function call is required.
-    const notice = `Первый ответ отклонён: цены ${unknown.map(formatKzt).join(', ')} не из результатов функций. Модель ответила заново с обязательным вызовом функции.`
+    // The model named prices no function returned in this answer (made up, or copied from earlier
+    // messages), or claimed a draft it did not make. Ask again, this time a function call is required.
+    const notice = `Первый ответ отклонён: ${problems.join('; ')}. Модель ответила заново с обязательным вызовом функции.`
     // This model does not always honour tool_choice "required", so the retry also says it in words.
     const retryMessages: Message[] = [
       ...messages.slice(0, -1),
       {
         role: 'user',
-        content: `${question.trim()}\n\n(Магазин: прошлый ответ отклонён, в нём были цены не из каталога. Сначала вызови find_products или calc_cart_total и отвечай только по их результату.)`,
+        content: `${question.trim()}\n\n(Магазин: прошлый ответ отклонён: ${problems.join('; ')}. Сначала вызови функцию и отвечай только по её результату. Если покупатель заказывает товары или меняет количество либо состав заказа, вызови prepare_order со всеми товарами заказа. Если он только спрашивает о товарах или сумме, вызови find_products или calc_cart_total.)`,
       },
     ]
     const retry = await converse(ai, retryMessages, calls, true)
-    if (retry.answer && unverifiedPrices(retry.answer, question, retry.results).length === 0) {
+    if (retry.answer && answerProblems(question, retry).length === 0) {
       return json({ answer: retry.answer, draft: retry.draft, notice, calls })
+    }
+    if (retry.answer && unverifiedPrices(retry.answer, question, retry.results).length === 0) {
+      return json({
+        answer: 'Черновик не изменился. Напишите товар и количество целиком, например: «собери заказ: 3 колонки Boom Go».',
+        notice: 'Модель дважды сказала, что изменила черновик, но не собрала его, поэтому её ответы не показаны.',
+        calls,
+      })
     }
     return json({
       answer: 'Не получилось проверить цены по каталогу. Попробуйте спросить точнее, например: «покажи наушники до 40 000 ₸».',
-      notice: 'Оба ответа модели содержали цены не из результатов функций, поэтому они не показаны.',
+      notice: 'Оба ответа модели не прошли проверку цен по результатам функций, поэтому они не показаны.',
       calls,
     })
   } catch (error) {
