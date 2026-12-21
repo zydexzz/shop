@@ -3,7 +3,7 @@
 export const CONSULTANT_ENDPOINT = '/api/consultant'
 export const MAX_QUESTION_LENGTH = 500
 /** Earlier chat messages sent with a question (user/assistant pairs), so "посчитай эти два" has context. */
-export const MAX_HISTORY_MESSAGES = 8
+export const MAX_HISTORY_MESSAGES = 10
 export const MAX_HISTORY_ANSWER_LENGTH = 2000
 
 export interface ChatTurn {
