@@ -11,6 +11,8 @@ export default defineConfig({
       // Workers AI for the shop consultant. In local dev it calls the real
       // Cloudflare service (there is no local model), so `npm run dev` needs a login.
       AI: bindings.ai({ dev: { remote: true } }),
+      // Per visitor, for /api/studio/*: one photo takes two requests (translation and image).
+      STUDIO_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
     },
     assets: {
       notFoundHandling: 'single-page-application',

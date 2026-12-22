@@ -1,9 +1,11 @@
 import { CONSULTANT_ENDPOINT } from '../src/lib/consultant-api.ts'
 import { handleConsultant, type AiBinding } from './consultant.ts'
+import { handleStudio, type RateLimiter } from './studio.ts'
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> }
   AI: AiBinding
+  STUDIO_LIMIT: RateLimiter
 }
 
 /**
@@ -23,6 +25,9 @@ export default {
 
     if (url.pathname === CONSULTANT_ENDPOINT) {
       return handleConsultant(request, env.AI)
+    }
+    if (url.pathname.startsWith('/api/studio/')) {
+      return handleStudio(request, env.AI, env.STUDIO_LIMIT)
     }
     if (url.pathname.startsWith('/api/')) {
       return Response.json({ error: 'Not found' }, { status: 404 })

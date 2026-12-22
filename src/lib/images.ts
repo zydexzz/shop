@@ -6,7 +6,7 @@
  * center crop hero-square-600/720/900.webp for phones.
  */
 
-const PRODUCT_WIDTHS = [200, 400, 600, 900] as const
+export const PRODUCT_WIDTHS = [200, 400, 600, 900] as const
 
 export function productImageUrl(name: string, width: (typeof PRODUCT_WIDTHS)[number] = 900) {
   return `/images/${name}-${width}.webp`

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { CartProvider } from './cart/CartProvider'
 import { Header } from './components/Header'
 import { useLocation } from './lib/router'
@@ -6,6 +7,9 @@ import { CatalogPage } from './pages/CatalogPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { ProductPage } from './pages/ProductPage'
 
+// The owner's tool: loaded separately so shoppers do not download it.
+const StudioPage = lazy(() => import('./pages/StudioPage').then((module) => ({ default: module.StudioPage })))
+
 const YEAR = new Date().getFullYear()
 
 function Page() {
@@ -13,6 +17,14 @@ function Page() {
 
   if (pathname === '/') return <CatalogPage />
   if (pathname === '/cart' || pathname === '/cart/') return <CartPage />
+
+  if (pathname === '/studio' || pathname === '/studio/') {
+    return (
+      <Suspense fallback={null}>
+        <StudioPage />
+      </Suspense>
+    )
+  }
 
   const productMatch = pathname.match(/^\/product\/([\w-]+)\/?$/)
   if (productMatch) return <ProductPage key={productMatch[1]} id={productMatch[1]} />
