@@ -12,12 +12,20 @@ export const STUDIO_PHOTO_PREFIX = '/api/studio/photo/'
 export const STUDIO_REPLACE_ENDPOINT = '/api/studio/replace'
 /** POST: a vision model compares a version with the original and answers src/data/photo-questions.txt. */
 export const STUDIO_CHECK_ENDPOINT = '/api/studio/check'
+/** POST: writes one more prompt line about a problem the check found. */
+export const STUDIO_FIX_ENDPOINT = '/api/studio/fix'
 
 /** Public. GET: which products have a replaced photo (LivePhotos). */
 export const LIVE_PHOTOS_ENDPOINT = '/api/photos'
 
 export const MAX_STUDIO_PROMPT_LENGTH = 500
 export const MAX_TRANSLATION_LENGTH = 2000
+/** «Создать с проверкой»: photos made at most for one prompt. */
+export const MAX_ATTEMPTS = 3
+/** Longest line added after a failed check. */
+export const MAX_FIX_LENGTH = 250
+/** The owner's prompt with every added line. */
+export const MAX_FULL_PROMPT_LENGTH = MAX_STUDIO_PROMPT_LENGTH + (MAX_ATTEMPTS - 1) * (MAX_FIX_LENGTH + 1)
 /** The model only takes input images smaller than 512×512. */
 export const STUDIO_INPUT_SIZE = 504
 export const STUDIO_OUTPUT_SIZE = 1024
@@ -70,6 +78,23 @@ export interface PhotoAnswer {
   /** true for «да»: no problem. */
   ok: boolean
   reason: string
+}
+
+export type PhotoProblem = Pick<PhotoAnswer, 'question' | 'reason'>
+
+export interface FixRequest {
+  /** Prompt of the checked photo, with the lines added before. */
+  prompt: string
+  /** Questions answered «нет». */
+  problems: PhotoProblem[]
+}
+
+export interface PromptFix {
+  /** The question this line is about. */
+  question: string
+  line: string
+  /** The same line for the image model, in English. */
+  translation: string
 }
 
 export interface CheckResponse {

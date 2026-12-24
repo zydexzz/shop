@@ -15,8 +15,10 @@ export default defineConfig({
       PHOTOS: bindings.kv(),
       // Studio password. A deploy fails until the secret is set in Cloudflare; locally it comes from .dev.vars.
       STUDIO_PASSWORD: bindings.secret(),
-      // Per visitor, for sign-in and /api/studio/*: one photo takes two requests (translation and image).
-      STUDIO_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
+      // Sign-in attempts per visitor.
+      LOGIN_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
+      // Other /api/studio/* requests: one photo with checks and three attempts takes up to nine.
+      STUDIO_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 30, period: 60 } }),
     },
     assets: {
       notFoundHandling: 'single-page-application',

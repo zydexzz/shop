@@ -2,10 +2,12 @@ import { products } from '../src/data/products.ts'
 import { PRODUCT_WIDTHS } from '../src/lib/images.ts'
 import {
   LIVE_PHOTOS_ENDPOINT,
+  MAX_FULL_PROMPT_LENGTH,
   MAX_STUDIO_IMAGE_LENGTH,
   MAX_STUDIO_PROMPT_LENGTH,
   MAX_TRANSLATION_LENGTH,
   STUDIO_CHECK_ENDPOINT,
+  STUDIO_FIX_ENDPOINT,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_LOGIN_ENDPOINT,
   STUDIO_OUTPUT_SIZE,
@@ -13,10 +15,11 @@ import {
   STUDIO_REPLACE_ENDPOINT,
   STUDIO_TRANSLATE_ENDPOINT,
   STUDIO_VERSIONS_ENDPOINT,
+  type PhotoProblem,
   type PhotoVersion,
 } from '../src/lib/studio-api.ts'
 import type { AiBinding } from './consultant.ts'
-import { checkPhoto, photoQuestions } from './photo-check.ts'
+import { checkPhoto, photoQuestions, writeFix } from './photo-check.ts'
 import {
   listVersions,
   readLivePhoto,
@@ -45,6 +48,7 @@ export interface RateLimiter {
 
 export interface StudioEnv {
   AI: AiBinding
+  LOGIN_LIMIT: RateLimiter
   STUDIO_LIMIT: RateLimiter
   PHOTOS: PhotoKv
   /** Secret. Without it the studio stays closed. */
@@ -104,7 +108,7 @@ function imageType(bytes: Uint8Array): ImageType | null {
 async function createImage(env: StudioEnv, body: Record<string, unknown>): Promise<Response> {
   const { productId } = body
   if (!isProduct(productId)) return json({ error: 'Неизвестный товар.' }, 400)
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_STUDIO_PROMPT_LENGTH) : ''
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_FULL_PROMPT_LENGTH) : ''
   const translation = typeof body.translation === 'string' ? body.translation.trim() : ''
   if (prompt === '' || translation === '' || translation.length > MAX_TRANSLATION_LENGTH) {
     return json({ error: 'Нет перевода промпта.' }, 400)
@@ -149,6 +153,20 @@ async function check(ai: AiBinding, body: Record<string, unknown>): Promise<Resp
   const answers = await checkPhoto(ai, original as string, result as string)
   if (!answers) return json({ error: 'Модель ответила не на все вопросы. Нажмите «Проверить» ещё раз.' }, 502)
   return json({ answers })
+}
+
+async function fix(ai: AiBinding, body: Record<string, unknown>): Promise<Response> {
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+  const problems = (Array.isArray(body.problems) ? (body.problems as unknown[]) : []).filter((item): item is PhotoProblem => {
+    const { question, reason } = (item ?? {}) as Record<string, unknown>
+    return typeof question === 'string' && photoQuestions.includes(question) && typeof reason === 'string' && reason.length <= 300
+  })
+  if (prompt === '' || prompt.length > MAX_FULL_PROMPT_LENGTH || problems.length === 0) {
+    return json({ error: 'Нет промпта или проблем, которые нужно исправить.' }, 400)
+  }
+  const line = await writeFix(ai, prompt, problems)
+  if (!line) return json({ error: 'Модель не смогла дописать промпт. Попробуйте ещё раз.' }, 502)
+  return json(line)
 }
 
 async function replacePhoto(kv: PhotoKv, body: Record<string, unknown>): Promise<Response> {
@@ -224,12 +242,13 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
     STUDIO_IMAGE_ENDPOINT,
     STUDIO_REPLACE_ENDPOINT,
     STUDIO_CHECK_ENDPOINT,
+    STUDIO_FIX_ENDPOINT,
   ]
   if (!known.includes(pathname)) return json({ error: 'Not found' }, 404)
   if (request.method !== 'POST') return json({ error: 'Используйте POST.' }, 405)
 
   // Slows down password guessing and accidental spending of the Workers AI quota.
-  const { success } = await env.STUDIO_LIMIT.limit({
+  const { success } = await (isLogin ? env.LOGIN_LIMIT : env.STUDIO_LIMIT).limit({
     key: `${isLogin ? 'login' : 'studio'}:${request.headers.get('cf-connecting-ip') ?? 'local'}`,
   })
   if (!success) return json({ error: 'Слишком много запросов. Подождите минуту.' }, 429)
@@ -262,6 +281,7 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
 
   try {
     if (pathname === STUDIO_CHECK_ENDPOINT) return await check(env.AI, body)
+    if (pathname === STUDIO_FIX_ENDPOINT) return await fix(env.AI, body)
     return pathname === STUDIO_TRANSLATE_ENDPOINT ? await translate(env.AI, body) : await createImage(env, body)
   } catch (error) {
     console.error('studio: Workers AI call failed', error)

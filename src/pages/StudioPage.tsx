@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, ScanSearchIcon, SparklesIcon, Undo2Icon, XIcon } from 'lucide-react'
+import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, PlusIcon, ScanSearchIcon, SparklesIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -9,9 +9,11 @@ import { PRODUCT_WIDTHS, productImageUrl } from '@/lib/images'
 import { setLivePhotos, useLivePhotos } from '@/lib/live-photos'
 import { squarePhoto } from '@/lib/photo'
 import {
+  MAX_ATTEMPTS,
   MAX_STUDIO_PROMPT_LENGTH,
   STUDIO_CHECK_ENDPOINT,
   STUDIO_CHECK_SIZE,
+  STUDIO_FIX_ENDPOINT,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_INPUT_SIZE,
   STUDIO_LOGIN_ENDPOINT,
@@ -21,8 +23,10 @@ import {
   STUDIO_VERSIONS_ENDPOINT,
   type CheckRequest,
   type CheckResponse,
+  type FixRequest,
   type PhotoAnswer,
   type PhotoVersion,
+  type PromptFix,
   type ReplaceRequest,
   type ReplaceResponse,
   type StudioImageRequest,
@@ -135,12 +139,61 @@ function CheckAnswers({ answers }: { answers: PhotoAnswer[] }) {
   )
 }
 
+/** One attempt of «Создать с проверкой»; answers and the added line appear as they arrive. */
+interface Attempt {
+  version: PhotoVersion
+  answers?: PhotoAnswer[]
+  /** Line added after this photo, for the next one. */
+  fix?: PromptFix
+}
+
+function AttemptCard({ attempt, number, productName }: { attempt: Attempt; number: number; productName: string }) {
+  const { version, answers, fix } = attempt
+  return (
+    <li className="flex flex-col gap-3 rounded-3xl border bg-card p-4">
+      <h3 className="font-extrabold tracking-tight">Попытка {number}</h3>
+      <img
+        src={STUDIO_PHOTO_PREFIX + version.id}
+        alt={`${productName}, попытка ${number}`}
+        width={1024}
+        height={1024}
+        className="aspect-square w-full rounded-2xl object-cover"
+      />
+      <div className="text-sm [overflow-wrap:anywhere]">
+        <p className="text-muted-foreground">Промпт</p>
+        <p className="whitespace-pre-line">{version.prompt}</p>
+      </div>
+      {answers && <CheckAnswers answers={answers} />}
+      {fix && (
+        <div className="rounded-2xl border border-dashed p-3 text-sm [overflow-wrap:anywhere]">
+          <p className="flex items-center gap-1.5 font-semibold">
+            <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+            Дописано в промпт
+          </p>
+          <p className="mt-1">{fix.line}</p>
+          <p className="mt-1 text-muted-foreground">Из-за вопроса: {fix.question}</p>
+        </div>
+      )}
+    </li>
+  )
+}
+
+const stepText = {
+  idle: '',
+  translating: 'Перевожу промпт…',
+  creating: 'Рисую фото…',
+  checking: 'Проверяю фото по вопросам…',
+  fixing: 'Дописываю строку в промпт…',
+}
+
 export function StudioPage() {
   useDocumentTitle('Фотостудия')
   const [productId, setProductId] = useState(products[0].id)
   const [prompt, setPrompt] = useState('')
   const [translation, setTranslation] = useState('')
-  const [step, setStep] = useState<'idle' | 'translating' | 'creating'>('idle')
+  const [step, setStep] = useState<keyof typeof stepText>('idle')
+  /** Steps of the last «Создать с проверкой»; null after a plain «Создать». */
+  const [attempts, setAttempts] = useState<Attempt[] | null>(null)
   /** Whether the owner is signed in; known after the first request. */
   const [access, setAccess] = useState<'checking' | 'locked' | 'open'>('checking')
   const [versions, setVersions] = useState<PhotoVersion[]>([])
@@ -188,25 +241,35 @@ export function StudioPage() {
   const liveVersion = livePhotos[product.id]
   const busy = step !== 'idle'
 
+  async function translatePrompt(text: string): Promise<string> {
+    setStep('translating')
+    const translated = await api<TranslateResponse>(STUDIO_TRANSLATE_ENDPOINT, { prompt: text })
+    setTranslation(translated.translation)
+    return translated.translation
+  }
+
+  async function draw(text: string, english: string): Promise<PhotoVersion> {
+    setStep('creating')
+    const source = await squarePhoto(original, STUDIO_INPUT_SIZE, 'image/jpeg')
+    const { version } = await api<StudioImageResponse>(STUDIO_IMAGE_ENDPOINT, {
+      productId: product.id,
+      prompt: text,
+      translation: english,
+      image: source,
+    } satisfies StudioImageRequest)
+    setVersions((current) => [version, ...current])
+    return version
+  }
+
   async function create(event: FormEvent) {
     event.preventDefault()
     const text = prompt.trim()
     if (!text || busy) return
     setMessage(null)
     setTranslation('')
+    setAttempts(null)
     try {
-      setStep('translating')
-      const translated = await api<TranslateResponse>(STUDIO_TRANSLATE_ENDPOINT, { prompt: text })
-      setTranslation(translated.translation)
-      setStep('creating')
-      const source = await squarePhoto(original, STUDIO_INPUT_SIZE, 'image/jpeg')
-      const { version } = await api<StudioImageResponse>(STUDIO_IMAGE_ENDPOINT, {
-        productId: product.id,
-        prompt: text,
-        translation: translated.translation,
-        image: source,
-      } satisfies StudioImageRequest)
-      setVersions((current) => [version, ...current])
+      await draw(text, await translatePrompt(text))
     } catch (error) {
       showError(error)
     } finally {
@@ -214,17 +277,67 @@ export function StudioPage() {
     }
   }
 
+  /** Draws, checks and, after a «нет», adds one line to the prompt and draws again from the original photo. */
+  async function createChecked() {
+    let text = prompt.trim()
+    if (!text || busy) return
+    setMessage(null)
+    setTranslation('')
+    const steps: Attempt[] = []
+    const show = () => setAttempts([...steps])
+    show()
+    try {
+      let english = await translatePrompt(text)
+      for (let number = 1; number <= MAX_ATTEMPTS; number++) {
+        const attempt: Attempt = { version: await draw(text, english) }
+        steps.push(attempt)
+        show()
+        setStep('checking')
+        attempt.answers = await askQuestions(attempt.version)
+        show()
+        const problems = attempt.answers.filter((answer) => !answer.ok)
+        if (problems.length === 0) {
+          setMessage({ tone: 'success', text: `Готово: на попытке ${number} все ответы «да».` })
+          return
+        }
+        if (number === MAX_ATTEMPTS) {
+          setMessage({
+            tone: 'error',
+            text: `После ${MAX_ATTEMPTS} попыток ещё есть «нет». Посмотрите сами: модель могла ошибиться, или нужен другой промпт.`,
+          })
+          return
+        }
+        setStep('fixing')
+        attempt.fix = await api<PromptFix>(STUDIO_FIX_ENDPOINT, { prompt: text, problems } satisfies FixRequest)
+        show()
+        // Earlier lines always stay: the new one only goes to the end.
+        text = `${text}\n${attempt.fix.line}`
+        english = `${english}\n${attempt.fix.translation}`
+        setTranslation(english)
+      }
+    } catch (error) {
+      showError(error)
+    } finally {
+      setStep('idle')
+    }
+  }
+
+  async function askQuestions(version: PhotoVersion): Promise<PhotoAnswer[]> {
+    const [source, result] = await Promise.all([
+      squarePhoto(original, STUDIO_CHECK_SIZE, 'image/jpeg'),
+      squarePhoto(STUDIO_PHOTO_PREFIX + version.id, STUDIO_CHECK_SIZE, 'image/jpeg'),
+    ])
+    const request: CheckRequest = { original: source, result }
+    const { answers } = await api<CheckResponse>(STUDIO_CHECK_ENDPOINT, request)
+    setChecks((current) => ({ ...current, [version.id]: answers }))
+    return answers
+  }
+
   async function check(version: PhotoVersion) {
     setMessage(null)
     setChecking(version.id)
     try {
-      const [source, result] = await Promise.all([
-        squarePhoto(original, STUDIO_CHECK_SIZE, 'image/jpeg'),
-        squarePhoto(STUDIO_PHOTO_PREFIX + version.id, STUDIO_CHECK_SIZE, 'image/jpeg'),
-      ])
-      const request: CheckRequest = { original: source, result }
-      const { answers } = await api<CheckResponse>(STUDIO_CHECK_ENDPOINT, request)
-      setChecks((current) => ({ ...current, [version.id]: answers }))
+      await askQuestions(version)
     } catch (error) {
       showError(error)
     } finally {
@@ -285,6 +398,7 @@ export function StudioPage() {
                   setProductId(event.target.value)
                   setVersions([])
                   setTranslation('')
+                  setAttempts(null)
                   setMessage(null)
                 }}
               >
@@ -307,12 +421,30 @@ export function StudioPage() {
                 onChange={(event) => setPrompt(event.target.value)}
               />
             </div>
-            <Button type="submit" disabled={busy || prompt.trim() === ''} className="w-full sm:w-fit">
-              <SparklesIcon aria-hidden="true" />
-              {step === 'translating' ? 'Перевожу…' : step === 'creating' ? 'Создаю фото…' : 'Создать'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" disabled={busy || prompt.trim() === ''} className="w-full sm:w-fit">
+                <SparklesIcon aria-hidden="true" />
+                Создать
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy || prompt.trim() === ''}
+                onClick={createChecked}
+                className="w-full sm:w-fit"
+              >
+                <ScanSearchIcon aria-hidden="true" />
+                Создать с проверкой
+              </Button>
+              <p role="status" className="text-sm text-muted-foreground empty:hidden">
+                {stepText[step]}
+              </p>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              «Создать с проверкой»: если есть ответ «нет», модель сама допишет в промпт одну строку и нарисует снова, не
+              больше {MAX_ATTEMPTS} попыток.
+            </p>
             {translation && (
-              <p className="text-sm [overflow-wrap:anywhere]">
+              <p className="text-sm whitespace-pre-line [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Перевод для модели: </span>
                 <span lang="en">{translation}</span>
               </p>
@@ -329,6 +461,20 @@ export function StudioPage() {
           >
             {message?.text}
           </p>
+
+          {attempts && attempts.length > 0 && (
+            <section aria-labelledby="attempts-title" className="mt-6">
+              <h2 id="attempts-title" className="mb-3 text-xl font-extrabold tracking-tight">
+                Шаги проверки
+              </h2>
+              <ol className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {attempts.map((attempt, index) => (
+                  <AttemptCard key={attempt.version.id} attempt={attempt} number={index + 1} productName={product.name} />
+                ))}
+              </ol>
+              <h2 className="mt-8 text-xl font-extrabold tracking-tight">Все версии</h2>
+            </section>
+          )}
 
           <ul className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <li className="flex flex-col gap-3 rounded-3xl border bg-card p-4">
@@ -362,8 +508,8 @@ export function StudioPage() {
                   />
                   <div className="min-w-0 text-sm [overflow-wrap:anywhere]">
                     <h2 className="text-base font-extrabold tracking-tight">Версия {number}</h2>
-                    <p>{version.prompt}</p>
-                    <p lang="en" className="mt-1 text-muted-foreground">
+                    <p className="whitespace-pre-line">{version.prompt}</p>
+                    <p lang="en" className="mt-1 whitespace-pre-line text-muted-foreground">
                       {version.translation}
                     </p>
                   </div>
@@ -371,7 +517,7 @@ export function StudioPage() {
                     {checks[version.id] && <CheckAnswers answers={checks[version.id]} />}
                   </div>
                   <div className="mt-auto flex flex-wrap gap-2">
-                    <Button size="sm" variant="outline" disabled={checking !== null} onClick={() => check(version)}>
+                    <Button size="sm" variant="outline" disabled={busy || checking !== null} onClick={() => check(version)}>
                       <ScanSearchIcon aria-hidden="true" />
                       {checking === version.id ? 'Проверяю…' : 'Проверить'}
                     </Button>
