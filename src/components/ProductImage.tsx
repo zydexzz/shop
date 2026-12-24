@@ -1,17 +1,24 @@
 import type { ComponentProps } from 'react'
-import { productImageUrl, productSizes, productSrcSet } from '@/lib/images'
+import type { Product } from '@/data/products'
+import { PRODUCT_WIDTHS, productImageUrl, productSizes } from '@/lib/images'
+import { useLivePhotos } from '@/lib/live-photos'
+import { livePhotoUrl } from '@/lib/studio-api'
 
 interface ProductImageProps extends Omit<ComponentProps<'img'>, 'src' | 'srcSet' | 'sizes'> {
-  name: string
+  product: Product
   layout: keyof typeof productSizes
 }
 
 /** Square product photo that lets the browser pick the smallest file that is sharp enough. */
-export function ProductImage({ name, layout, alt = '', ...props }: ProductImageProps) {
+export function ProductImage({ product, layout, alt = '', ...props }: ProductImageProps) {
+  const version = useLivePhotos()[product.id]
+  const url = (width: (typeof PRODUCT_WIDTHS)[number]) =>
+    version ? livePhotoUrl(version, width) : productImageUrl(product.image, width)
+
   return (
     <img
-      src={productImageUrl(name, 600)}
-      srcSet={productSrcSet(name)}
+      src={url(600)}
+      srcSet={PRODUCT_WIDTHS.map((width) => `${url(width)} ${width}w`).join(', ')}
       sizes={productSizes[layout]}
       alt={alt}
       width={900}

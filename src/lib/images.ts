@@ -12,10 +12,6 @@ export function productImageUrl(name: string, width: (typeof PRODUCT_WIDTHS)[num
   return `/images/${name}-${width}.webp`
 }
 
-export function productSrcSet(name: string) {
-  return PRODUCT_WIDTHS.map((width) => `${productImageUrl(name, width)} ${width}w`).join(', ')
-}
-
 /** Rendered widths of product photos, matching the grid and page layouts in the components. */
 export const productSizes = {
   // 2 columns on phones, 3 from 640px, 4 from 1024px, capped by the 1200px container.

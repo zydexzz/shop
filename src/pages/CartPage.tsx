@@ -77,7 +77,7 @@ export function CartPage() {
                 aria-hidden="true"
               >
                 <ProductImage
-                  name={product.image}
+                  product={product}
                   layout="cart"
                   loading="lazy"
                   decoding="async"

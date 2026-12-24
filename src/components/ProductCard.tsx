@@ -18,7 +18,7 @@ export function ProductCard({ product }: { product: Product }) {
     <article className="group flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground transition-[translate,box-shadow,background-color] duration-200 hover:-translate-y-0.5 hover:shadow-lg">
       <Link to={href} className="relative block aspect-square overflow-hidden bg-muted" tabIndex={-1} aria-hidden="true">
         <ProductImage
-          name={product.image}
+          product={product}
           layout="card"
           loading="lazy"
           decoding="async"

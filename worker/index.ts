@@ -1,11 +1,10 @@
 import { CONSULTANT_ENDPOINT } from '../src/lib/consultant-api.ts'
-import { handleConsultant, type AiBinding } from './consultant.ts'
-import { handleStudio, type RateLimiter } from './studio.ts'
+import { LIVE_PHOTOS_ENDPOINT } from '../src/lib/studio-api.ts'
+import { handleConsultant } from './consultant.ts'
+import { handleLivePhotos, handleStudio, type StudioEnv } from './studio.ts'
 
-interface Env {
+interface Env extends StudioEnv {
   ASSETS: { fetch(request: Request): Promise<Response> }
-  AI: AiBinding
-  STUDIO_LIMIT: RateLimiter
 }
 
 /**
@@ -27,7 +26,10 @@ export default {
       return handleConsultant(request, env.AI)
     }
     if (url.pathname.startsWith('/api/studio/')) {
-      return handleStudio(request, env.AI, env.STUDIO_LIMIT)
+      return handleStudio(request, env)
+    }
+    if (url.pathname === LIVE_PHOTOS_ENDPOINT || url.pathname.startsWith(`${LIVE_PHOTOS_ENDPOINT}/`)) {
+      return handleLivePhotos(request, env.PHOTOS)
     }
     if (url.pathname.startsWith('/api/')) {
       return Response.json({ error: 'Not found' }, { status: 404 })

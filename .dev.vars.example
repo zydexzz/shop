@@ -1,0 +1,2 @@
+# Copy to .dev.vars (not in git) and set any password for the local photo studio.
+STUDIO_PASSWORD=

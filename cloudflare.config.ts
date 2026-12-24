@@ -11,7 +11,11 @@ export default defineConfig({
       // Workers AI for the shop consultant. In local dev it calls the real
       // Cloudflare service (there is no local model), so `npm run dev` needs a login.
       AI: bindings.ai({ dev: { remote: true } }),
-      // Per visitor, for /api/studio/*: one photo takes two requests (translation and image).
+      // Photo studio: versions and the photos shown on the site. Cloudflare creates the namespace on the first deploy.
+      PHOTOS: bindings.kv(),
+      // Studio password. A deploy fails until the secret is set in Cloudflare; locally it comes from .dev.vars.
+      STUDIO_PASSWORD: bindings.secret(),
+      // Per visitor, for sign-in and /api/studio/*: one photo takes two requests (translation and image).
       STUDIO_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
     },
     assets: {

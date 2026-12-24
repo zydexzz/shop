@@ -1,12 +1,30 @@
+import { products } from '../src/data/products.ts'
+import { PRODUCT_WIDTHS } from '../src/lib/images.ts'
 import {
+  LIVE_PHOTOS_ENDPOINT,
   MAX_STUDIO_IMAGE_LENGTH,
   MAX_STUDIO_PROMPT_LENGTH,
   MAX_TRANSLATION_LENGTH,
   STUDIO_IMAGE_ENDPOINT,
+  STUDIO_LOGIN_ENDPOINT,
   STUDIO_OUTPUT_SIZE,
+  STUDIO_PHOTO_PREFIX,
+  STUDIO_REPLACE_ENDPOINT,
   STUDIO_TRANSLATE_ENDPOINT,
+  STUDIO_VERSIONS_ENDPOINT,
+  type PhotoVersion,
 } from '../src/lib/studio-api.ts'
 import type { AiBinding } from './consultant.ts'
+import {
+  listVersions,
+  readLivePhoto,
+  readLivePhotos,
+  readVersionPhoto,
+  saveVersion,
+  setLivePhoto,
+  type PhotoKv,
+} from './photo-store.ts'
+import { hasSession, isPasswordCorrect, sessionCookie } from './studio-auth.ts'
 
 const TRANSLATE_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 const IMAGE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b'
@@ -22,6 +40,18 @@ const FLAGGED_ERROR = /\b3030\b/
 export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>
 }
+
+export interface StudioEnv {
+  AI: AiBinding
+  STUDIO_LIMIT: RateLimiter
+  PHOTOS: PhotoKv
+  /** Secret. Without it the studio stays closed. */
+  STUDIO_PASSWORD?: string
+}
+
+const VERSION_ID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+const isProduct = (id: unknown): id is string => products.some((product) => product.id === id)
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -49,61 +79,167 @@ async function translate(ai: AiBinding, body: Record<string, unknown>): Promise<
   return json({ translation })
 }
 
-/** Decodes the source photo; null when it is not a base64 JPEG. */
-function decodeJpeg(value: unknown): Uint8Array<ArrayBuffer> | null {
+function decodeBase64(value: unknown): Uint8Array<ArrayBuffer> | null {
   if (typeof value !== 'string' || value.length > MAX_STUDIO_IMAGE_LENGTH) return null
   try {
-    const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0))
-    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff ? bytes : null
+    return Uint8Array.from(atob(value), (char) => char.charCodeAt(0))
   } catch {
     return null
   }
 }
 
-async function createImage(ai: AiBinding, body: Record<string, unknown>): Promise<Response> {
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-  if (prompt === '' || prompt.length > MAX_TRANSLATION_LENGTH) return json({ error: 'Нет перевода промпта.' }, 400)
-  const source = decodeJpeg(body.image)
-  if (!source) return json({ error: 'Исходное фото должно быть JPEG не больше 450 КБ.' }, 400)
+type ImageType = 'image/jpeg' | 'image/png' | 'image/webp'
+
+/** Image type by the first bytes; null when it is not an image the studio works with. */
+function imageType(bytes: Uint8Array): ImageType | null {
+  const text = String.fromCharCode(...bytes.slice(0, 12))
+  if (text.startsWith('\xff\xd8\xff')) return 'image/jpeg'
+  if (text.startsWith('\x89PNG')) return 'image/png'
+  if (text.startsWith('RIFF') && text.endsWith('WEBP')) return 'image/webp'
+  return null
+}
+
+async function createImage(env: StudioEnv, body: Record<string, unknown>): Promise<Response> {
+  const { productId } = body
+  if (!isProduct(productId)) return json({ error: 'Неизвестный товар.' }, 400)
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_STUDIO_PROMPT_LENGTH) : ''
+  const translation = typeof body.translation === 'string' ? body.translation.trim() : ''
+  if (prompt === '' || translation === '' || translation.length > MAX_TRANSLATION_LENGTH) {
+    return json({ error: 'Нет перевода промпта.' }, 400)
+  }
+  const source = decodeBase64(body.image)
+  if (!source || imageType(source) !== 'image/jpeg') {
+    return json({ error: 'Исходное фото должно быть JPEG не больше 450 КБ.' }, 400)
+  }
 
   const form = new FormData()
-  form.append('prompt', prompt)
+  form.append('prompt', translation)
   form.append('input_image_0', new Blob([source], { type: 'image/jpeg' }), 'source.jpg')
   form.append('width', String(STUDIO_OUTPUT_SIZE))
   form.append('height', String(STUDIO_OUTPUT_SIZE))
   // The model takes multipart data; Response builds the body and its boundary header.
   const multipart = new Response(form)
-  const result = (await ai.run(IMAGE_MODEL, {
+  const result = (await env.AI.run(IMAGE_MODEL, {
     multipart: { body: multipart.body, contentType: multipart.headers.get('content-type') },
   })) as { image?: string }
 
   if (!result.image) return json({ error: 'Модель не вернула фото. Попробуйте ещё раз.' }, 502)
-  const type = result.image.startsWith('iVBOR') ? 'image/png' : result.image.startsWith('UklGR') ? 'image/webp' : 'image/jpeg'
-  return json({ image: `data:${type};base64,${result.image}` })
+  const photo = Uint8Array.from(atob(result.image), (char) => char.charCodeAt(0))
+  const version: PhotoVersion = { id: crypto.randomUUID(), prompt, translation, createdAt: Date.now() }
+  try {
+    await saveVersion(env.PHOTOS, productId, version, photo)
+  } catch (error) {
+    console.error('studio: KV write failed', error)
+    return json({ error: 'Фото создано, но не сохранилось в KV. Возможно, закончился дневной лимит записей.' }, 502)
+  }
+  return json({ version })
 }
 
-/** /api/studio/*: translate the Russian prompt, then edit the photo. Nothing is stored on the server. */
-export async function handleStudio(request: Request, ai: AiBinding, limiter: RateLimiter): Promise<Response> {
+async function replacePhoto(kv: PhotoKv, body: Record<string, unknown>): Promise<Response> {
+  const { productId, versionId } = body
+  if (!isProduct(productId)) return json({ error: 'Неизвестный товар.' }, 400)
+  if (versionId === null) return json({ photos: await setLivePhoto(kv, productId, null, []) })
+  if (typeof versionId !== 'string' || !new RegExp(`^${VERSION_ID}$`).test(versionId)) {
+    return json({ error: 'Неизвестная версия фото.' }, 400)
+  }
+
+  const input = (typeof body.files === 'object' && body.files !== null ? body.files : {}) as Record<string, unknown>
+  const files: { width: number; bytes: Uint8Array<ArrayBuffer> }[] = []
+  for (const width of PRODUCT_WIDTHS) {
+    const bytes = decodeBase64(input[width])
+    if (!bytes || imageType(bytes) !== 'image/webp') {
+      return json({ error: 'Браузер не смог сохранить WebP. Откройте страницу в Chrome.' }, 400)
+    }
+    files.push({ width, bytes })
+  }
+  return json({ photos: await setLivePhoto(kv, productId, versionId, files) })
+}
+
+async function versionPhoto(kv: PhotoKv, id: string): Promise<Response> {
+  const photo = new RegExp(`^${VERSION_ID}$`).test(id) ? await readVersionPhoto(kv, id) : null
+  if (!photo) return json({ error: 'Фото не найдено.' }, 404)
+  // The model returns JPEG or PNG; browsers tell them apart by content for <img>.
+  return new Response(photo, {
+    headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' },
+  })
+}
+
+/** Public photos: GET /api/photos (what is replaced) and /api/photos/<version>-<width>.webp. */
+export async function handleLivePhotos(request: Request, kv: PhotoKv): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Используйте GET.' }, 405)
   const { pathname } = new URL(request.url)
-  const handler =
-    pathname === STUDIO_TRANSLATE_ENDPOINT ? translate : pathname === STUDIO_IMAGE_ENDPOINT ? createImage : undefined
-  if (!handler) return json({ error: 'Not found' }, 404)
+  if (pathname === LIVE_PHOTOS_ENDPOINT) return json(await readLivePhotos(kv))
+
+  const name = new RegExp(`^${LIVE_PHOTOS_ENDPOINT}/(${VERSION_ID}-(?:${PRODUCT_WIDTHS.join('|')}))\\.webp$`).exec(pathname)?.[1]
+  const photo = name ? await readLivePhoto(kv, name) : null
+  if (!photo) return json({ error: 'Not found' }, 404)
+  return new Response(photo, {
+    headers: {
+      'content-type': 'image/webp',
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+/** /api/studio/*: owner only. Translates the prompt, edits the photo, keeps versions in KV and puts them on the site. */
+export async function handleStudio(request: Request, env: StudioEnv): Promise<Response> {
+  const url = new URL(request.url)
+  const { pathname } = url
+  const password = env.STUDIO_PASSWORD
+  if (!password) {
+    return json({ error: 'Пароль студии не настроен: добавьте секрет STUDIO_PASSWORD (см. README).' }, 503)
+  }
+
+  const isLogin = pathname === STUDIO_LOGIN_ENDPOINT
+  if (!isLogin && !(await hasSession(request, password))) return json({ error: 'Войдите в студию.' }, 401)
+
+  if (request.method === 'GET') {
+    if (pathname.startsWith(STUDIO_PHOTO_PREFIX)) return versionPhoto(env.PHOTOS, pathname.slice(STUDIO_PHOTO_PREFIX.length))
+    if (pathname === STUDIO_VERSIONS_ENDPOINT) {
+      const productId = url.searchParams.get('product')
+      if (!isProduct(productId)) return json({ error: 'Неизвестный товар.' }, 400)
+      return json({ versions: await listVersions(env.PHOTOS, productId) })
+    }
+  }
+  const known: string[] = [STUDIO_LOGIN_ENDPOINT, STUDIO_TRANSLATE_ENDPOINT, STUDIO_IMAGE_ENDPOINT, STUDIO_REPLACE_ENDPOINT]
+  if (!known.includes(pathname)) return json({ error: 'Not found' }, 404)
   if (request.method !== 'POST') return json({ error: 'Используйте POST.' }, 405)
 
-  // The page is public and every photo spends the account's Workers AI quota.
-  const { success } = await limiter.limit({ key: request.headers.get('cf-connecting-ip') ?? 'local' })
+  // Slows down password guessing and accidental spending of the Workers AI quota.
+  const { success } = await env.STUDIO_LIMIT.limit({
+    key: `${isLogin ? 'login' : 'studio'}:${request.headers.get('cf-connecting-ip') ?? 'local'}`,
+  })
   if (!success) return json({ error: 'Слишком много запросов. Подождите минуту.' }, 429)
 
-  let body: unknown
+  let parsed: unknown
   try {
-    body = await request.json()
+    parsed = await request.json()
   } catch {
-    body = null
+    parsed = null
   }
-  if (typeof body !== 'object' || body === null) return json({ error: 'Запрос должен быть JSON-объектом.' }, 400)
+  if (typeof parsed !== 'object' || parsed === null) return json({ error: 'Запрос должен быть JSON-объектом.' }, 400)
+  const body = parsed as Record<string, unknown>
+
+  if (isLogin) {
+    const attempt = typeof body.password === 'string' ? body.password.slice(0, 200) : ''
+    if (!(await isPasswordCorrect(attempt, password))) return json({ error: 'Неверный пароль.' }, 403)
+    const response = json({ ok: true })
+    response.headers.set('set-cookie', await sessionCookie(password))
+    return response
+  }
+
+  if (pathname === STUDIO_REPLACE_ENDPOINT) {
+    try {
+      return await replacePhoto(env.PHOTOS, body)
+    } catch (error) {
+      console.error('studio: KV write failed', error)
+      return json({ error: 'Не получилось сохранить фото в KV. Возможно, закончился дневной лимит записей.' }, 502)
+    }
+  }
 
   try {
-    return await handler(ai, body as Record<string, unknown>)
+    return pathname === STUDIO_TRANSLATE_ENDPOINT ? await translate(env.AI, body) : await createImage(env, body)
   } catch (error) {
     console.error('studio: Workers AI call failed', error)
     if (error instanceof Error && FLAGGED_ERROR.test(error.message)) {

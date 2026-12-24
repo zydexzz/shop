@@ -63,7 +63,7 @@ function ProductView({ product }: { product: Product }) {
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] md:items-start md:gap-12">
         <div className="relative aspect-square overflow-hidden rounded-lg bg-muted md:sticky md:top-[84px]">
           <ProductImage
-            name={product.image}
+            product={product}
             layout="page"
             alt={product.name}
             fetchPriority="high"
