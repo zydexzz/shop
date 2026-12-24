@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, SparklesIcon, Undo2Icon } from 'lucide-react'
+import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, ScanSearchIcon, SparklesIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -10,6 +10,8 @@ import { setLivePhotos, useLivePhotos } from '@/lib/live-photos'
 import { squarePhoto } from '@/lib/photo'
 import {
   MAX_STUDIO_PROMPT_LENGTH,
+  STUDIO_CHECK_ENDPOINT,
+  STUDIO_CHECK_SIZE,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_INPUT_SIZE,
   STUDIO_LOGIN_ENDPOINT,
@@ -17,6 +19,9 @@ import {
   STUDIO_REPLACE_ENDPOINT,
   STUDIO_TRANSLATE_ENDPOINT,
   STUDIO_VERSIONS_ENDPOINT,
+  type CheckRequest,
+  type CheckResponse,
+  type PhotoAnswer,
   type PhotoVersion,
   type ReplaceRequest,
   type ReplaceResponse,
@@ -108,6 +113,28 @@ function OnSite() {
   )
 }
 
+function CheckAnswers({ answers }: { answers: PhotoAnswer[] }) {
+  return (
+    <ul className="grid gap-2.5 rounded-2xl bg-muted p-3 text-sm [overflow-wrap:anywhere]">
+      {answers.map(({ question, ok, reason }) => (
+        <li key={question} className="flex gap-2">
+          {ok ? (
+            <CheckIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <XIcon className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+          )}
+          <div className="min-w-0">
+            <p className="text-muted-foreground">{question}</p>
+            <p>
+              <strong className={ok ? undefined : 'text-destructive'}>{ok ? 'Да' : 'Нет'}.</strong> {reason}
+            </p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function StudioPage() {
   useDocumentTitle('Фотостудия')
   const [productId, setProductId] = useState(products[0].id)
@@ -119,6 +146,9 @@ export function StudioPage() {
   const [versions, setVersions] = useState<PhotoVersion[]>([])
   /** Version being put on the site, or 'original'. */
   const [replacing, setReplacing] = useState<string | null>(null)
+  /** Check answers by version id; kept until the page is closed. */
+  const [checks, setChecks] = useState<Record<string, PhotoAnswer[]>>({})
+  const [checking, setChecking] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null)
   const livePhotos = useLivePhotos()
 
@@ -181,6 +211,24 @@ export function StudioPage() {
       showError(error)
     } finally {
       setStep('idle')
+    }
+  }
+
+  async function check(version: PhotoVersion) {
+    setMessage(null)
+    setChecking(version.id)
+    try {
+      const [source, result] = await Promise.all([
+        squarePhoto(original, STUDIO_CHECK_SIZE, 'image/jpeg'),
+        squarePhoto(STUDIO_PHOTO_PREFIX + version.id, STUDIO_CHECK_SIZE, 'image/jpeg'),
+      ])
+      const request: CheckRequest = { original: source, result }
+      const { answers } = await api<CheckResponse>(STUDIO_CHECK_ENDPOINT, request)
+      setChecks((current) => ({ ...current, [version.id]: answers }))
+    } catch (error) {
+      showError(error)
+    } finally {
+      setChecking(null)
     }
   }
 
@@ -319,7 +367,14 @@ export function StudioPage() {
                       {version.translation}
                     </p>
                   </div>
+                  <div role="status" className="empty:hidden">
+                    {checks[version.id] && <CheckAnswers answers={checks[version.id]} />}
+                  </div>
                   <div className="mt-auto flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" disabled={checking !== null} onClick={() => check(version)}>
+                      <ScanSearchIcon aria-hidden="true" />
+                      {checking === version.id ? 'Проверяю…' : 'Проверить'}
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"

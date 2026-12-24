@@ -5,6 +5,7 @@ import {
   MAX_STUDIO_IMAGE_LENGTH,
   MAX_STUDIO_PROMPT_LENGTH,
   MAX_TRANSLATION_LENGTH,
+  STUDIO_CHECK_ENDPOINT,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_LOGIN_ENDPOINT,
   STUDIO_OUTPUT_SIZE,
@@ -15,6 +16,7 @@ import {
   type PhotoVersion,
 } from '../src/lib/studio-api.ts'
 import type { AiBinding } from './consultant.ts'
+import { checkPhoto, photoQuestions } from './photo-check.ts'
 import {
   listVersions,
   readLivePhoto,
@@ -135,6 +137,20 @@ async function createImage(env: StudioEnv, body: Record<string, unknown>): Promi
   return json({ version })
 }
 
+async function check(ai: AiBinding, body: Record<string, unknown>): Promise<Response> {
+  const { original, result } = body
+  for (const photo of [original, result]) {
+    const bytes = decodeBase64(photo)
+    if (!bytes || imageType(bytes) !== 'image/jpeg') {
+      return json({ error: 'Для проверки нужны два фото JPEG не больше 450 КБ.' }, 400)
+    }
+  }
+  if (photoQuestions.length === 0) return json({ error: 'Нет вопросов в src/data/photo-questions.txt.' }, 400)
+  const answers = await checkPhoto(ai, original as string, result as string)
+  if (!answers) return json({ error: 'Модель ответила не на все вопросы. Нажмите «Проверить» ещё раз.' }, 502)
+  return json({ answers })
+}
+
 async function replacePhoto(kv: PhotoKv, body: Record<string, unknown>): Promise<Response> {
   const { productId, versionId } = body
   if (!isProduct(productId)) return json({ error: 'Неизвестный товар.' }, 400)
@@ -202,7 +218,13 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
       return json({ versions: await listVersions(env.PHOTOS, productId) })
     }
   }
-  const known: string[] = [STUDIO_LOGIN_ENDPOINT, STUDIO_TRANSLATE_ENDPOINT, STUDIO_IMAGE_ENDPOINT, STUDIO_REPLACE_ENDPOINT]
+  const known: string[] = [
+    STUDIO_LOGIN_ENDPOINT,
+    STUDIO_TRANSLATE_ENDPOINT,
+    STUDIO_IMAGE_ENDPOINT,
+    STUDIO_REPLACE_ENDPOINT,
+    STUDIO_CHECK_ENDPOINT,
+  ]
   if (!known.includes(pathname)) return json({ error: 'Not found' }, 404)
   if (request.method !== 'POST') return json({ error: 'Используйте POST.' }, 405)
 
@@ -239,6 +261,7 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
   }
 
   try {
+    if (pathname === STUDIO_CHECK_ENDPOINT) return await check(env.AI, body)
     return pathname === STUDIO_TRANSLATE_ENDPOINT ? await translate(env.AI, body) : await createImage(env, body)
   } catch (error) {
     console.error('studio: Workers AI call failed', error)

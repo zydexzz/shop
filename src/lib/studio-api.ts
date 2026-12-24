@@ -10,6 +10,8 @@ export const STUDIO_VERSIONS_ENDPOINT = '/api/studio/versions'
 export const STUDIO_PHOTO_PREFIX = '/api/studio/photo/'
 /** POST: puts a version on the site, or the original photo back. */
 export const STUDIO_REPLACE_ENDPOINT = '/api/studio/replace'
+/** POST: a vision model compares a version with the original and answers src/data/photo-questions.txt. */
+export const STUDIO_CHECK_ENDPOINT = '/api/studio/check'
 
 /** Public. GET: which products have a replaced photo (LivePhotos). */
 export const LIVE_PHOTOS_ENDPOINT = '/api/photos'
@@ -19,6 +21,8 @@ export const MAX_TRANSLATION_LENGTH = 2000
 /** The model only takes input images smaller than 512×512. */
 export const STUDIO_INPUT_SIZE = 504
 export const STUDIO_OUTPUT_SIZE = 1024
+/** Side of both photos sent for a check. */
+export const STUDIO_CHECK_SIZE = 768
 /** Longest accepted photo, as base64 characters (about 450 KB). */
 export const MAX_STUDIO_IMAGE_LENGTH = 600_000
 
@@ -53,6 +57,23 @@ export interface StudioImageRequest {
 
 export interface StudioImageResponse {
   version: PhotoVersion
+}
+
+export interface CheckRequest {
+  /** Both photos: base64 JPEG without the data: prefix. */
+  original: string
+  result: string
+}
+
+export interface PhotoAnswer {
+  question: string
+  /** true for «да»: no problem. */
+  ok: boolean
+  reason: string
+}
+
+export interface CheckResponse {
+  answers: PhotoAnswer[]
 }
 
 export interface VersionsResponse {
