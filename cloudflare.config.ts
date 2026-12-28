@@ -17,8 +17,8 @@ export default defineConfig({
       STUDIO_PASSWORD: bindings.secret(),
       // Sign-in attempts per visitor.
       LOGIN_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
-      // Other /api/studio/* requests: one photo with checks and three attempts takes up to nine.
-      STUDIO_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 30, period: 60 } }),
+      // Other /api/studio/* requests: a tournament of ten photos takes about 45.
+      STUDIO_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 60, period: 60 } }),
     },
     assets: {
       notFoundHandling: 'single-page-application',
