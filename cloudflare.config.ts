@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from 'cf/config'
+import { bindings, defineConfig, exports, triggers } from 'cf/config'
 
 export default defineConfig({
   worker: {
@@ -21,9 +21,11 @@ export default defineConfig({
       STUDIO_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 60, period: 60 } }),
     },
     exports: {
-      // News pipeline: runs on the server, step by step. 04:00 UTC is 9:00 in Almaty.
-      NewsWorkflow: exports.workflow({ name: 'shop-news', schedules: '0 4 * * *' }),
+      // News pipeline: runs on the server, step by step.
+      NewsWorkflow: exports.workflow({ name: 'shop-news' }),
     },
+    // Starts the news pipeline: 04:00 UTC is 9:00 in Almaty. A schedule on the workflow itself needs a paid plan.
+    triggers: [triggers.scheduled({ schedule: '0 4 * * *' })],
     assets: {
       notFoundHandling: 'single-page-application',
       // API requests always go to the Worker, even browser navigations.

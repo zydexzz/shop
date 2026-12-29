@@ -33,8 +33,8 @@ interface NewsEnv {
 type Link =
   | { phase: 'text'; run: NewsRun; position: number }
   | { phase: 'picture'; run: NewsRun; position: number; drafts: NewsDraft[]; scene: string; english: string }
-/** The first link: from the studio button, or from the schedule with nothing useful inside. */
-type Params = Link | { phase: 'collect'; trigger: 'button' } | undefined
+/** The first link comes from the studio button or from the daily schedule. */
+type Params = Link | { phase: 'collect'; trigger: NewsRun['trigger'] }
 
 export interface NewsStarter {
   create(options: { id?: string; params: Params }): Promise<unknown>
@@ -60,9 +60,9 @@ const fromBase64 = (value: string) => (Uint8Array as unknown as { fromBase64(val
 export class NewsWorkflow extends WorkflowEntrypoint<NewsEnv, Params> {
   async run(event: WorkflowEvent<Params>, step: WorkflowStep) {
     const { payload } = event
-    if (payload?.phase === 'text') return this.write(payload, step)
-    if (payload?.phase === 'picture') return this.illustrate(payload, step)
-    return this.collect(payload?.phase === 'collect' ? 'button' : 'schedule', step)
+    if (payload.phase === 'text') return this.write(payload, step)
+    if (payload.phase === 'picture') return this.illustrate(payload, step)
+    return this.collect(payload.trigger, step)
   }
 
   private async save(run: NewsRun, step: WorkflowStep, name: string) {

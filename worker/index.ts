@@ -9,6 +9,10 @@ import { handleLivePhotos, handleStudio, type StudioEnv } from './studio.ts'
 /** The news pipeline; its daily start is set in cloudflare.config.ts. */
 export { NewsWorkflow } from './news-workflow.ts'
 
+interface Context {
+  exports: { NewsWorkflow: NewsStarter }
+}
+
 interface Env extends StudioEnv {
   ASSETS: { fetch(request: Request): Promise<Response> }
 }
@@ -25,7 +29,7 @@ interface Env extends StudioEnv {
  *   Extension-less paths still get the app shell, so deep links work for crawlers.
  */
 export default {
-  async fetch(request: Request, env: Env, ctx: { exports: { NewsWorkflow: NewsStarter } }): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: Context): Promise<Response> {
     const url = new URL(request.url)
 
     if (url.pathname === CONSULTANT_ENDPOINT) {
@@ -53,5 +57,10 @@ export default {
     }
 
     return env.ASSETS.fetch(new Request(new URL('/', url), request))
+  },
+
+  /** Daily start of the news. */
+  async scheduled(_event: unknown, _env: Env, ctx: Context): Promise<void> {
+    await ctx.exports.NewsWorkflow.create({ params: { phase: 'collect', trigger: 'schedule' } })
   },
 }
