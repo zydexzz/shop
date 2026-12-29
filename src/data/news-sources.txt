@@ -1,0 +1,7 @@
+# Откуда конвейер берёт новости: одна RSS-лента на строке, от 3 до 8. Меняются в студии, в разделе «Новости».
+
+https://www.gsmarena.com/rss-news-reviews.php3
+https://www.theverge.com/rss/index.xml
+https://www.engadget.com/rss.xml
+https://www.ixbt.com/export/news.rss
+https://9to5toys.com/feed/

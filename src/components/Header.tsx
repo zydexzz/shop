@@ -1,4 +1,4 @@
-import { MoonIcon, ShoppingCartIcon, SunIcon, ZapIcon } from 'lucide-react'
+import { MoonIcon, NewspaperIcon, ShoppingCartIcon, SunIcon, ZapIcon } from 'lucide-react'
 import { cn } from 'cn'
 import { useCart } from '@/cart/cart'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +30,11 @@ export function Header() {
           <Button variant="outline" size="icon" onClick={toggle} aria-label={nextThemeLabel} title={nextThemeLabel}>
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </Button>
+
+          <Link to="/news" className={cn(buttonVariants({ variant: 'outline' }), 'px-3 xs:px-4')} aria-label="Новости">
+            <NewspaperIcon aria-hidden="true" />
+            <span className="hidden sm:inline">Новости</span>
+          </Link>
 
           <Consultant />
 

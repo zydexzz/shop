@@ -11,7 +11,7 @@ import type { PhotoKv } from './photo-store.ts'
 const SETTINGS_KEY = 'studio-settings'
 
 /** Non-empty lines without # comments. */
-const readLines = (file: string) =>
+export const readLines = (file: string) =>
   file
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -20,7 +20,7 @@ const readLines = (file: string) =>
 const defaults: StudioSettings = { questions: readLines(questionsFile), rules: readLines(rulesFile) }
 
 /** Trimmed non-empty strings; null when the value is not a list of strings. */
-function readList(value: unknown): string[] | null {
+export function readList(value: unknown): string[] | null {
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) return null
   return value.map((item) => item.replace(/\s+/g, ' ').trim()).filter((item) => item !== '')
 }

@@ -1,21 +1,30 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, PlusIcon, ScanSearchIcon, SparklesIcon, TrophyIcon, Undo2Icon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { CheckIcon, DownloadIcon, ImageUpIcon, LockOpenIcon, PlusIcon, ScanSearchIcon, SparklesIcon, Trash2Icon, TrophyIcon, Undo2Icon } from 'lucide-react'
+import { Node } from '@/components/graph/parts'
+import { NewsStudio } from '@/components/news/NewsStudio'
 import { CheckAnswers } from '@/components/studio/CheckAnswers'
-import { TournamentResult } from '@/components/studio/TournamentResult'
+import { TournamentGraph } from '@/components/studio/TournamentGraph'
+import { ZoomPhoto } from '@/components/studio/ZoomPhoto'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { products } from '@/data/products'
 import { PRODUCT_WIDTHS, productImageUrl } from '@/lib/images'
+import { api, ApiError, errorText } from '@/lib/studio-client'
 import { setLivePhotos, useLivePhotos } from '@/lib/live-photos'
 import { photoSheet, squarePhoto } from '@/lib/photo'
 import {
   MAX_ATTEMPTS,
+  MAX_BRANCH_PHOTOS,
+  MAX_DELETE,
+  MAX_SIZE_LENGTH,
   MAX_STUDIO_PROMPT_LENGTH,
+  MIN_BRANCH_PHOTOS,
   SHEET_TILE_SIZE,
   STUDIO_CHECK_ENDPOINT,
   STUDIO_CHECK_SIZE,
+  STUDIO_DELETE_ENDPOINT,
   STUDIO_FIX_ENDPOINT,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_IMPROVE_ENDPOINT,
@@ -24,12 +33,15 @@ import {
   STUDIO_PHOTO_PREFIX,
   STUDIO_REPLACE_ENDPOINT,
   STUDIO_SETTINGS_ENDPOINT,
+  STUDIO_SIZE_ENDPOINT,
   STUDIO_TRANSLATE_ENDPOINT,
   STUDIO_VERSIONS_ENDPOINT,
   STUDIO_VOTE_ENDPOINT,
-  TOURNAMENT_VARIANTS,
+  sizeLine,
   type CheckRequest,
   type CheckResponse,
+  type DeleteRequest,
+  type DeleteResponse,
   type FixRequest,
   type ImproveRequest,
   type ImproveResponse,
@@ -38,6 +50,8 @@ import {
   type PromptFix,
   type ReplaceRequest,
   type ReplaceResponse,
+  type SizeRequest,
+  type SizeResponse,
   type StudioImageRequest,
   type StudioImageResponse,
   type StudioSettings,
@@ -47,35 +61,8 @@ import {
   type VoteRequest,
   type VoteResponse,
 } from '@/lib/studio-api'
-import { decide, ranking, runTournament, type Tournament } from '@/lib/tournament'
+import { decide, ranking, runTournament, shuffle, type Tournament } from '@/lib/tournament'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
-
-class ApiError extends Error {
-  status: number
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-/** GET without a body, POST with one. */
-async function api<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(
-    url,
-    body === undefined
-      ? undefined
-      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
-  )
-  const data = (await response.json().catch(() => null)) as (T & { error?: string }) | null
-  if (!response.ok || !data) {
-    throw new ApiError(data?.error ?? 'Сервер не ответил. Попробуйте ещё раз.', response.status)
-  }
-  return data
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : 'Что-то пошло не так. Попробуйте ещё раз.'
-}
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
@@ -238,13 +225,7 @@ function AttemptCard({
           <p className="rounded-full bg-primary px-2.5 py-0.5 text-xs font-semibold text-primary-foreground">Лучшая</p>
         )}
       </div>
-      <img
-        src={STUDIO_PHOTO_PREFIX + version.id}
-        alt={`${productName}, попытка ${number}`}
-        width={1024}
-        height={1024}
-        className="aspect-square w-full rounded-2xl object-cover"
-      />
+      <ZoomPhoto src={STUDIO_PHOTO_PREFIX + version.id} alt={`${productName}, попытка ${number}`} />
       <div className="text-sm [overflow-wrap:anywhere]">
         <p className="text-muted-foreground">Промпт</p>
         <p className="whitespace-pre-line">{version.prompt}</p>
@@ -264,8 +245,20 @@ function AttemptCard({
   )
 }
 
+/** Product sizes the owner has named, so the studio asks about each product once. Kept in this browser. */
+const SIZES_KEY = 'studio-sizes'
+
+function readSizes(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(SIZES_KEY) ?? '{}') as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
 const stepText = {
   idle: '',
+  sizing: 'Смотрю, понятен ли размер товара…',
   translating: 'Перевожу промпт…',
   creating: 'Рисую фото…',
   checking: 'Проверяю фото по вопросам…',
@@ -282,18 +275,25 @@ export function StudioPage() {
   /** Steps of the last «Создать с проверкой»; null after a plain «Создать». */
   const [attempts, setAttempts] = useState<Attempt[] | null>(null)
   const [tournament, setTournament] = useState<Tournament | null>(null)
-  const [extra, setExtra] = useState(TOURNAMENT_VARIANTS[0])
+  const [sizes, setSizes] = useState(readSizes)
+  /** The one question before a tournament, when the size of the product is unclear. */
+  const [sizeQuestion, setSizeQuestion] = useState('')
   /** Whether the owner is signed in; known after the first request. */
   const [access, setAccess] = useState<'checking' | 'locked' | 'open'>('checking')
   const [settings, setSettings] = useState<StudioSettings | null>(null)
   const [versions, setVersions] = useState<PhotoVersion[]>([])
   /** Version being put on the site, or 'original'. */
   const [replacing, setReplacing] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  /** KV may list a deleted version for about a minute more. */
+  const deletedIds = useRef(new Set<string>())
   /** Check answers by version id; kept until the page is closed. */
   const [checks, setChecks] = useState<Record<string, PhotoAnswer[]>>({})
   const [checking, setChecking] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null)
   const livePhotos = useLivePhotos()
+
+  const lock = useCallback(() => setAccess('locked'), [])
 
   function showError(error: unknown) {
     // The session has expired: ask for the password again.
@@ -311,7 +311,7 @@ export function StudioPage() {
         // KV may list a just created photo with a delay: keep the ones this page already knows.
         setVersions((current) => {
           const loaded = new Set(data.versions.map((version) => version.id))
-          return [...current.filter((version) => !loaded.has(version.id)), ...data.versions]
+          return [...current.filter((version) => !loaded.has(version.id)), ...data.versions.filter((version) => !deletedIds.current.has(version.id))]
         })
       },
       (error: unknown) => {
@@ -347,8 +347,20 @@ export function StudioPage() {
   const liveVersion = livePhotos[product.id]
   const busy = step !== 'idle'
 
-  /** What the models get: the prompt from the form and the permanent lines. */
-  const withRules = (text: string) => [text, ...(settings?.rules ?? [])].join('\n')
+  const size = sizes[product.id]?.trim() ?? ''
+
+  function setSize(value: string) {
+    const next = { ...sizes, [product.id]: value }
+    setSizes(next)
+    try {
+      localStorage.setItem(SIZES_KEY, JSON.stringify(next))
+    } catch {
+      // Private mode: the size lives until the page is closed.
+    }
+  }
+
+  /** What the models get: the prompt from the form, the permanent lines and the size. */
+  const withRules = (text: string) => [text, ...(settings?.rules ?? []), ...(size ? [sizeLine(size)] : [])].join('\n')
   const fullPrompt = () => withRules(prompt.trim())
   const canCreate = !busy && settings !== null && prompt.trim() !== ''
 
@@ -358,6 +370,7 @@ export function StudioPage() {
     setTranslation('')
     setAttempts(null)
     setTournament(null)
+    setSizeQuestion('')
   }
 
   async function translate(text: string): Promise<string> {
@@ -448,18 +461,46 @@ export function StudioPage() {
     }
   }
 
+  /** Asks for the size first when nobody can tell it; the owner may skip the question. */
   async function startTournament() {
     if (!canCreate) return
+    if (!size && !sizeQuestion) {
+      startRun()
+      setStep('sizing')
+      try {
+        const body: SizeRequest = {
+          productId: product.id,
+          prompt: prompt.trim(),
+          original: await squarePhoto(original, STUDIO_CHECK_SIZE, 'image/jpeg'),
+        }
+        const { question } = await api<SizeResponse>(STUDIO_SIZE_ENDPOINT, body)
+        if (question) {
+          setSizeQuestion(question)
+          setStep('idle')
+          return
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          showError(error)
+          setStep('idle')
+          return
+        }
+        // Any other failure: the question is only a help, the tournament goes on without it.
+      }
+    }
+    await playTournament()
+  }
+
+  async function playTournament() {
     const request = prompt.trim()
     startRun()
     setStep('tournament')
     try {
       const result = await runTournament(
         request,
-        extra,
         {
-          draw: async (text) => {
-            const full = withRules(text)
+          draw: async (next) => {
+            const full = withRules(next.prompt)
             return draw(full, await translate(full), withRules(request))
           },
           check: askQuestions,
@@ -471,17 +512,20 @@ export function StudioPage() {
               original: await squarePhoto(original, STUDIO_CHECK_SIZE, 'image/jpeg'),
               result: seen && (await squarePhoto(STUDIO_PHOTO_PREFIX + seen.version.id, STUDIO_CHECK_SIZE, 'image/jpeg')),
               problems: seen?.answers?.filter((answer) => !answer.ok) ?? [],
+              size,
             }
             return api<ImproveResponse>(STUDIO_IMPROVE_ENDPOINT, body)
           },
           vote: async (model, candidates) => {
+            const order = shuffle(candidates)
             const sheet = await photoSheet(
               original,
-              candidates.map((version) => STUDIO_PHOTO_PREFIX + version.id),
+              order.map((version) => STUDIO_PHOTO_PREFIX + version.id),
               SHEET_TILE_SIZE,
             )
-            const body: VoteRequest = { productId: product.id, request, model, sheet, count: candidates.length }
-            return api<VoteResponse>(STUDIO_VOTE_ENDPOINT, body)
+            const body: VoteRequest = { productId: product.id, request: size ? `${request}\n${sizeLine(size)}` : request, model, sheet, count: candidates.length }
+            const { winner, reason } = await api<VoteResponse>(STUDIO_VOTE_ENDPOINT, body)
+            return { winner: candidates.indexOf(order[winner - 1]) + 1, reason }
           },
           isFatal: (error) => error instanceof ApiError && error.status === 401,
           errorText,
@@ -531,6 +575,39 @@ export function StudioPage() {
     }
   }
 
+  /** Everything except the photo on the site and the results shown above. */
+  const shownIds = new Set([
+    liveVersion,
+    ...(tournament?.variants ?? []).map((variant) => variant.version.id),
+    ...(attempts ?? []).map((attempt) => attempt.version.id),
+  ])
+  const oldVersions = versions.filter((version) => !shownIds.has(version.id))
+
+  async function remove(ids: string[], question: string) {
+    if (!window.confirm(`${question} Отменить удаление будет нельзя.`)) return
+    setMessage(null)
+    setDeleting(true)
+    let count = 0
+    try {
+      for (let start = 0; start < ids.length; start += MAX_DELETE) {
+        const body: DeleteRequest = { productId: product.id, ids: ids.slice(start, start + MAX_DELETE) }
+        const { deleted } = await api<DeleteResponse>(STUDIO_DELETE_ENDPOINT, body)
+        deleted.forEach((id) => deletedIds.current.add(id))
+        count += deleted.length
+        setVersions((current) => current.filter((version) => !deleted.includes(version.id)))
+      }
+      setMessage(
+        count === ids.length
+          ? { tone: 'success', text: `Удалено версий: ${count}.` }
+          : { tone: 'error', text: `Удалено версий: ${count} из ${ids.length}. Остальные ещё сохраняются или стоят на сайте, попробуйте через минуту.` },
+      )
+    } catch (error) {
+      showError(error)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   /** Puts a version on the site for every visitor; null puts the original photo back. */
   async function replace(version: PhotoVersion | null) {
     const question = version
@@ -570,6 +647,7 @@ export function StudioPage() {
       {access === 'locked' && <SignIn onSignedIn={() => setAccess('checking')} />}
       {access === 'open' && (
         <>
+          <NewsStudio onLocked={lock} />
           {settings && <SettingsForm settings={settings} onSaved={setSettings} />}
           <form onSubmit={create} className="grid gap-4 rounded-3xl border bg-card p-4 sm:p-6">
             <div className="grid gap-1.5">
@@ -587,6 +665,7 @@ export function StudioPage() {
                   setTranslation('')
                   setAttempts(null)
                   setTournament(null)
+                  setSizeQuestion('')
                   setMessage(null)
                 }}
               >
@@ -609,6 +688,28 @@ export function StudioPage() {
                 onChange={(event) => setPrompt(event.target.value)}
               />
             </div>
+            {(sizeQuestion || product.id in sizes) && (
+              <div className="grid gap-1.5 rounded-2xl bg-muted p-3">
+                <label htmlFor="studio-size" className="text-sm font-semibold">
+                  {sizeQuestion || 'Настоящий размер товара'}
+                </label>
+                <Input
+                  id="studio-size"
+                  className="sm:w-96"
+                  value={sizes[product.id] ?? ''}
+                  maxLength={MAX_SIZE_LENGTH}
+                  disabled={busy}
+                  placeholder="Например: высота 20 см"
+                  aria-describedby="studio-size-hint"
+                  onChange={(event) => setSize(event.target.value)}
+                />
+                <p id="studio-size-hint" className="text-sm text-muted-foreground">
+                  {sizeQuestion
+                    ? 'Ответьте и снова нажмите «Турнир». Можно оставить пустым, тогда размер угадает модель.'
+                    : 'Студия дописывает его к каждому промпту этого товара.'}
+                </p>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <Button type="submit" disabled={!canCreate} className="w-full sm:w-fit">
                 <SparklesIcon aria-hidden="true" />
@@ -635,28 +736,11 @@ export function StudioPage() {
               «Создать с проверкой»: если есть ответ «нет», модель сама допишет в промпт одну строку и нарисует снова, не
               больше {MAX_ATTEMPTS} попыток.
             </p>
-            <div className="grid gap-1.5">
-              <label htmlFor="studio-extra" className="text-sm font-semibold">
-                Турнир: сколько вариантов ИИ добавит в каждую ветку
-              </label>
-              <NativeSelect
-                id="studio-extra"
-                className="w-full sm:w-96"
-                value={extra}
-                disabled={busy}
-                aria-describedby="studio-extra-hint"
-                onChange={(event) => setExtra(Number(event.target.value))}
-              >
-                {TOURNAMENT_VARIANTS.map((count) => (
-                  <NativeSelectOption key={count} value={count}>
-                    {count}, всего {2 * (count + 1)} картинок
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              <p id="studio-extra-hint" className="text-sm text-muted-foreground">
-                Ветка А начинает с вашего промпта, ветка Б с промпта, который поправил ИИ. Лучшее фото выбирают три модели.
-              </p>
-            </div>
+            <p className="text-sm text-muted-foreground">
+              «Турнир»: ветка А начинает с вашего промпта, ветка Б с промпта, который поправил ИИ. Каждая рисует от{' '}
+              {MIN_BRANCH_PHOTOS} до {MAX_BRANCH_PHOTOS} вариантов и останавливается сама, когда проверка довольна. Лучшее фото
+              выбирают три модели.
+            </p>
             {translation && (
               <p className="text-sm whitespace-pre-line [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Перевод для модели: </span>
@@ -676,8 +760,24 @@ export function StudioPage() {
             {message?.text}
           </p>
 
-          {tournament && tournament.variants.length > 0 && (
-            <TournamentResult tournament={tournament} productName={product.name} />
+          {tournament && (
+            <section aria-labelledby="tournament-title" className="mx-auto mt-6 max-w-3xl">
+              <h2 id="tournament-title" className="mb-3 text-xl font-extrabold tracking-tight">
+                Турнир: {product.name}
+              </h2>
+              <TournamentGraph
+                tournament={tournament}
+                photo={{ name: product.name, url: (id) => STUDIO_PHOTO_PREFIX + id }}
+                root={
+                  <Node title="Исходное фото" className="mx-auto w-40 gap-2 p-2 sm:w-56 sm:p-3">
+                    <ZoomPhoto src={original} alt={`${product.name}, исходное фото`} />
+                  </Node>
+                }
+              />
+              <p className="mt-4 text-sm text-muted-foreground">
+                К каждому промпту студия дописала общие правила. Полный промпт и перевод видны ниже, у версий.
+              </p>
+            </section>
           )}
 
           {attempts && attempts.length > 0 && (
@@ -690,14 +790,32 @@ export function StudioPage() {
                   <AttemptCard key={attempt.version.id} attempt={attempt} number={index + 1} best={!busy && index === bestAttempt(attempts)} productName={product.name} />
                 ))}
               </ol>
-              <h2 className="mt-8 text-xl font-extrabold tracking-tight">Все версии</h2>
             </section>
           )}
 
-          <ul className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-extrabold tracking-tight">Все версии</h2>
+            {oldVersions.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || deleting || replacing !== null}
+                onClick={() =>
+                  remove(
+                    oldVersions.map((version) => version.id),
+                    `Удалить старые версии товара «${product.name}», всего ${oldVersions.length}? Фото на сайте и последний результат останутся.`,
+                  )
+                }
+              >
+                <Trash2Icon aria-hidden="true" />
+                {deleting ? 'Удаляю…' : `Удалить старые (${oldVersions.length})`}
+              </Button>
+            )}
+          </div>
+          <ul className="mt-3 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <li className="flex flex-col gap-3 rounded-3xl border bg-card p-4">
-              <img src={original} alt={product.name} width={900} height={900} className="aspect-square w-full rounded-2xl object-cover" />
-              <h2 className="font-extrabold tracking-tight">Исходное фото</h2>
+              <ZoomPhoto src={original} alt={`${product.name}, исходное фото`} />
+              <h3 className="font-extrabold tracking-tight">Исходное фото</h3>
               {liveVersion ? (
                 <Button
                   size="sm"
@@ -717,15 +835,9 @@ export function StudioPage() {
               const number = versions.length - index
               return (
                 <li key={version.id} className="flex flex-col gap-3 rounded-3xl border bg-card p-4">
-                  <img
-                    src={STUDIO_PHOTO_PREFIX + version.id}
-                    alt={`${product.name}, версия ${number}`}
-                    width={1024}
-                    height={1024}
-                    className="aspect-square w-full rounded-2xl object-cover"
-                  />
+                  <ZoomPhoto src={STUDIO_PHOTO_PREFIX + version.id} alt={`${product.name}, версия ${number}`} />
                   <div className="min-w-0 text-sm [overflow-wrap:anywhere]">
-                    <h2 className="text-base font-extrabold tracking-tight">Версия {number}</h2>
+                    <h3 className="text-base font-extrabold tracking-tight">Версия {number}</h3>
                     <p className="whitespace-pre-line">{version.prompt}</p>
                     <p lang="en" className="mt-1 whitespace-pre-line text-muted-foreground">
                       {version.translation}
@@ -753,10 +865,21 @@ export function StudioPage() {
                     {version.id === liveVersion ? (
                       <OnSite />
                     ) : (
-                      <Button size="sm" disabled={replacing !== null} onClick={() => replace(version)}>
-                        <ImageUpIcon aria-hidden="true" />
-                        {replacing === version.id ? 'Заменяю…' : 'Заменить на сайте'}
-                      </Button>
+                      <>
+                        <Button size="sm" disabled={replacing !== null || deleting} onClick={() => replace(version)}>
+                          <ImageUpIcon aria-hidden="true" />
+                          {replacing === version.id ? 'Заменяю…' : 'Заменить на сайте'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || deleting || replacing !== null}
+                          onClick={() => remove([version.id], `Удалить версию ${number}?`)}
+                        >
+                          <Trash2Icon aria-hidden="true" />
+                          Удалить
+                        </Button>
+                      </>
                     )}
                   </div>
                 </li>

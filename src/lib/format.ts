@@ -18,3 +18,9 @@ export function discountPercent(price: number, oldPrice?: number): number | unde
   if (!oldPrice || oldPrice <= price) return undefined
   return Math.round((1 - price / oldPrice) * 100)
 }
+
+const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+const timeFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
+
+export const formatDate = (time: number) => dateFormatter.format(time)
+export const formatTime = (time: number) => timeFormatter.format(time)

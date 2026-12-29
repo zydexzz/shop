@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from 'cf/config'
+import { bindings, defineConfig, exports } from 'cf/config'
 
 export default defineConfig({
   worker: {
@@ -17,8 +17,12 @@ export default defineConfig({
       STUDIO_PASSWORD: bindings.secret(),
       // Sign-in attempts per visitor.
       LOGIN_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 10, period: 60 } }),
-      // Other /api/studio/* requests: a tournament of ten photos takes about 45.
+      // Other /api/studio/* requests: a tournament of eight photos takes about 40.
       STUDIO_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 60, period: 60 } }),
+    },
+    exports: {
+      // News pipeline: runs on the server, step by step. 04:00 UTC is 9:00 in Almaty.
+      NewsWorkflow: exports.workflow({ name: 'shop-news', schedules: '0 4 * * *' }),
     },
     assets: {
       notFoundHandling: 'single-page-application',

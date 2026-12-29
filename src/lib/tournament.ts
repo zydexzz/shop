@@ -1,4 +1,4 @@
-import { JUDGES, type ImproveResponse, type PhotoAnswer, type PhotoVersion, type VoteResponse } from './studio-api'
+import { JUDGES, MAX_BRANCH_PHOTOS, MIN_BRANCH_PHOTOS, type ImproveResponse, type PhotoAnswer, type PhotoVersion, type VoteResponse } from './studio-api.ts'
 
 export type BranchId = 'А' | 'Б'
 
@@ -27,23 +27,24 @@ export interface Vote {
 export interface Tournament {
   variants: Variant[]
   votes: Vote[]
-  /** Why a branch stopped early. */
-  problems: string[]
+  /** Why a branch stopped; empty while it is still drawing. */
+  stops: Partial<Record<BranchId, { failed: boolean; text: string }>>
   finished: boolean
 }
 
 /** Server calls the tournament is made of. */
 export interface TournamentSteps {
-  draw(prompt: string): Promise<PhotoVersion>
-  check(version: PhotoVersion): Promise<PhotoAnswer[]>
+  draw(next: ImproveResponse, label: string): Promise<PhotoVersion>
+  check(version: PhotoVersion, label: string): Promise<PhotoAnswer[]>
   /** Without a variant: improves the prompt before the first photo. */
   improve(prompt: string, seen: Variant | null): Promise<ImproveResponse>
-  vote(model: string, versions: PhotoVersion[]): Promise<VoteResponse>
+  /** `winner` is the place in `versions`, from 1. Show them to the judge in a random order: small models tend to like the first ones. */
+  vote(model: string, versions: PhotoVersion[], round: Vote['round']): Promise<VoteResponse>
   isFatal(error: unknown): boolean
   errorText(error: unknown): string
 }
 
-function shuffle<T>(items: T[]): T[] {
+export function shuffle<T>(items: T[]): T[] {
   const result = [...items]
   for (let index = result.length - 1; index > 0; index--) {
     const other = Math.floor(Math.random() * (index + 1))
@@ -57,6 +58,9 @@ const votesIn = (votes: Vote[], round: Vote['round'], label: string) =>
 
 /** Votes in the main round. */
 export const countVotes = (tournament: Tournament, label: string) => votesIn(tournament.votes, 1, label)
+
+/** The check found no problems. */
+export const isLiked = ({ answers }: Variant) => answers !== undefined && answers.every((answer) => answer.ok)
 
 const countYes = (variant: Variant) => variant.answers?.filter((answer) => answer.ok).length ?? 0
 
@@ -82,21 +86,21 @@ export function decide(tournament: Tournament): { winner?: Variant; by: 'votes' 
 
 /**
  * Two branches at once: А starts from the owner's prompt, Б from the one a model improved.
- * Each then draws `extra` more photos, every time looking at the last one. After that the judges vote.
+ * Each looks at its last photo, improves the prompt and draws again until the check likes a photo, 2 to 4 photos in all.
+ * After that the judges vote.
  */
 export async function runTournament(
   request: string,
-  extra: number,
   steps: TournamentSteps,
   onChange: (tournament: Tournament) => void,
 ): Promise<Tournament> {
   const variants: Record<BranchId, Variant[]> = { А: [], Б: [] }
   const votes: Vote[] = []
-  const problems: string[] = []
+  const stops: Tournament['stops'] = {}
   const state = (finished = false): Tournament => ({
     variants: [...variants.А, ...variants.Б].map((variant) => ({ ...variant })),
     votes: [...votes],
-    problems: [...problems],
+    stops: { ...stops },
     finished,
   })
   const show = () => onChange(state())
@@ -105,24 +109,30 @@ export async function runTournament(
     try {
       let next: ImproveResponse = branch === 'А' ? { prompt: request, note: '' } : await steps.improve(request, null)
       for (let number = 1; ; number++) {
-        const version = await steps.draw(next.prompt)
+        const version = await steps.draw(next, `${branch}${number}`)
         const variant: Variant = { label: `${branch}${number}`, branch, ...next, version }
         variants[branch].push(variant)
         show()
         try {
-          variant.answers = await steps.check(version)
+          variant.answers = await steps.check(version, variant.label)
         } catch (error) {
           // Without answers the next prompt is written from the photo alone.
           if (steps.isFatal(error)) throw error
         }
+        const liked = variants[branch].filter(isLiked)
+        if (liked.length > 0 && number >= MIN_BRANCH_PHOTOS) {
+          stops[branch] = { failed: false, text: `Стоп: в ${liked[0].label} проверка не нашла проблем` }
+        } else if (number === MAX_BRANCH_PHOTOS) {
+          stops[branch] = { failed: false, text: `Стоп: это ${MAX_BRANCH_PHOTOS}-й вариант, больше нельзя` }
+        }
         show()
-        if (number > extra) return
+        if (stops[branch]) return
         next = await steps.improve(variant.prompt, variant)
       }
     } catch (error) {
       if (steps.isFatal(error)) throw error
       // The other branch and the photos that are ready still take part.
-      problems.push(`Ветка ${branch} остановилась раньше: ${steps.errorText(error)}`)
+      stops[branch] = { failed: true, text: `Ветка остановилась раньше: ${steps.errorText(error)}` }
       show()
     }
   }
@@ -130,16 +140,14 @@ export async function runTournament(
   show()
   await Promise.all([runBranch('А'), runBranch('Б')])
   const all = state().variants
-  if (all.length < 2) throw new Error(problems[0] ?? 'Для голосования нужно хотя бы два варианта.')
+  if (all.length < 2) throw new Error((stops.А?.failed ? stops.А : stops.Б)?.text ?? 'Для голосования нужно хотя бы два варианта.')
 
   const voteRound = (round: Vote['round'], candidates: Variant[]) =>
     Promise.all(
       JUDGES.map(async ({ model, name }) => {
-        // Every judge gets its own order without branch names: small models tend to like the first numbers.
-        const order = shuffle(candidates)
         try {
-          const { winner, reason } = await steps.vote(model, order.map((variant) => variant.version))
-          votes.push({ round, judge: name, winner: order[winner - 1].label, reason })
+          const { winner, reason } = await steps.vote(model, candidates.map((variant) => variant.version), round)
+          votes.push({ round, judge: name, winner: candidates[winner - 1].label, reason })
         } catch (error) {
           if (steps.isFatal(error)) throw error
           votes.push({ round, judge: name, error: steps.errorText(error) })

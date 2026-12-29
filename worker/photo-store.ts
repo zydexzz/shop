@@ -5,7 +5,9 @@ export interface PhotoKv {
   get(key: string, type: 'json'): Promise<unknown>
   get(key: string, type: 'stream'): Promise<ReadableStream | null>
   get(keys: string[], type: 'json'): Promise<Map<string, unknown>>
-  put(key: string, value: string | ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<void>
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>
+  put(key: string, value: string | ArrayBuffer | Uint8Array<ArrayBuffer>, options?: { expirationTtl: number }): Promise<void>
+  delete(key: string): Promise<void>
   list(options: { prefix: string; limit: number }): Promise<{ keys: { name: string }[] }>
 }
 
@@ -23,7 +25,7 @@ const MAX_VERSIONS = 100
 const versionPrefix = (productId: string) => `version:${productId}:`
 
 /** KV lists keys alphabetically, so the time is inverted to get the newest versions first. */
-const newestFirst = (time: number) => String(9_999_999_999_999 - time).padStart(13, '0')
+export const newestFirst = (time: number) => String(9_999_999_999_999 - time).padStart(13, '0')
 
 export async function saveVersion(kv: PhotoKv, productId: string, version: PhotoVersion, photo: Uint8Array<ArrayBuffer>) {
   // The photo goes first: a listed version always has one.
@@ -37,6 +39,21 @@ export async function listVersions(kv: PhotoKv, productId: string): Promise<Phot
   const names = keys.map((key) => key.name)
   const records = await kv.get(names, 'json')
   return names.map((name) => records.get(name) as PhotoVersion | null).filter((version) => version != null)
+}
+
+/** Deletes versions for good, except the one on the site; returns the deleted ids. */
+export async function deleteVersions(kv: PhotoKv, productId: string, ids: string[]): Promise<string[]> {
+  const live = (await readLivePhotos(kv))[productId]
+  const { keys } = await kv.list({ prefix: versionPrefix(productId), limit: 1000 })
+  // Only versions of this product: the key ends with the id.
+  const found = keys.flatMap(({ name }) => {
+    const id = name.slice(name.lastIndexOf(':') + 1)
+    return ids.includes(id) && id !== live ? [{ id, name }] : []
+  })
+  // The record goes first: a listed version always has a photo.
+  await Promise.all(found.map(({ name }) => kv.delete(name)))
+  await Promise.all(found.map(({ id }) => kv.delete(`photo:${id}`)))
+  return found.map(({ id }) => id)
 }
 
 export function readVersionPhoto(kv: PhotoKv, id: string) {

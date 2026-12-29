@@ -1,7 +1,13 @@
 import { CONSULTANT_ENDPOINT } from '../src/lib/consultant-api.ts'
+import { NEWS_ENDPOINT } from '../src/lib/news-api.ts'
 import { LIVE_PHOTOS_ENDPOINT } from '../src/lib/studio-api.ts'
 import { handleConsultant } from './consultant.ts'
+import { handleNews } from './news.ts'
+import type { NewsStarter } from './news-workflow.ts'
 import { handleLivePhotos, handleStudio, type StudioEnv } from './studio.ts'
+
+/** The news pipeline; its daily start is set in cloudflare.config.ts. */
+export { NewsWorkflow } from './news-workflow.ts'
 
 interface Env extends StudioEnv {
   ASSETS: { fetch(request: Request): Promise<Response> }
@@ -19,17 +25,20 @@ interface Env extends StudioEnv {
  *   Extension-less paths still get the app shell, so deep links work for crawlers.
  */
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: { exports: { NewsWorkflow: NewsStarter } }): Promise<Response> {
     const url = new URL(request.url)
 
     if (url.pathname === CONSULTANT_ENDPOINT) {
       return handleConsultant(request, env.AI)
     }
     if (url.pathname.startsWith('/api/studio/')) {
-      return handleStudio(request, env)
+      return handleStudio(request, env, ctx.exports.NewsWorkflow)
     }
     if (url.pathname === LIVE_PHOTOS_ENDPOINT || url.pathname.startsWith(`${LIVE_PHOTOS_ENDPOINT}/`)) {
       return handleLivePhotos(request, env.PHOTOS)
+    }
+    if (url.pathname === NEWS_ENDPOINT || url.pathname.startsWith(`${NEWS_ENDPOINT}/`)) {
+      return handleNews(request, env.PHOTOS)
     }
     if (url.pathname.startsWith('/api/')) {
       return Response.json({ error: 'Not found' }, { status: 404 })

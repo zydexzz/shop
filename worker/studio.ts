@@ -1,8 +1,17 @@
 import { products } from '../src/data/products.ts'
 import { PRODUCT_WIDTHS } from '../src/lib/images.ts'
 import {
+  MAX_CRITERIA_LENGTH,
+  MAX_NEWS_SOURCES,
+  MIN_NEWS_SOURCES,
+  STUDIO_NEWS_ENDPOINT,
+  STUDIO_NEWS_SETTINGS_ENDPOINT,
+  type StudioNews,
+} from '../src/lib/news-api.ts'
+import {
   LIVE_PHOTOS_ENDPOINT,
   JUDGES,
+  MAX_DELETE,
   MAX_FULL_PROMPT_LENGTH,
   MAX_STUDIO_IMAGE_LENGTH,
   MAX_QUESTIONS,
@@ -10,10 +19,12 @@ import {
   MAX_RULED_PROMPT_LENGTH,
   MAX_RULES_LENGTH,
   MAX_SHEET_LENGTH,
+  MAX_SIZE_LENGTH,
   MAX_STUDIO_PROMPT_LENGTH,
   MAX_TOURNAMENT_PHOTOS,
   MAX_TRANSLATION_LENGTH,
   STUDIO_CHECK_ENDPOINT,
+  STUDIO_DELETE_ENDPOINT,
   STUDIO_FIX_ENDPOINT,
   STUDIO_IMAGE_ENDPOINT,
   STUDIO_IMPROVE_ENDPOINT,
@@ -22,6 +33,7 @@ import {
   STUDIO_PHOTO_PREFIX,
   STUDIO_REPLACE_ENDPOINT,
   STUDIO_SETTINGS_ENDPOINT,
+  STUDIO_SIZE_ENDPOINT,
   STUDIO_TRANSLATE_ENDPOINT,
   STUDIO_VERSIONS_ENDPOINT,
   STUDIO_VOTE_ENDPOINT,
@@ -29,9 +41,13 @@ import {
   type PhotoVersion,
 } from '../src/lib/studio-api.ts'
 import type { AiBinding } from './consultant.ts'
+import { listNewsRuns, readNewsSettings, saveNewsSettings } from './news-store.ts'
+import type { NewsStarter } from './news-workflow.ts'
 import { checkPhoto, writeFix } from './photo-check.ts'
+import { askSize } from './photo-size.ts'
 import { improvePrompt, voteForBest } from './photo-tournament.ts'
 import {
+  deleteVersions,
   listVersions,
   readLivePhoto,
   readLivePhotos,
@@ -186,7 +202,9 @@ async function check(ai: AiBinding, body: Record<string, unknown>): Promise<Resp
   const product = findProduct(body.productId)
   if (!product) return json({ error: 'Неизвестный товар.' }, 400)
   const request = readText(body.request).slice(0, MAX_FULL_PROMPT_LENGTH)
-  const answers = await checkPhoto(ai, { productName: product.name, request, original, result, questions })
+  const input = { productName: product.name, request, original, result, questions }
+  // A second try: sometimes the model skips a question.
+  const answers = (await checkPhoto(ai, input)) ?? (await checkPhoto(ai, input))
   if (!answers) return json({ error: 'Модель ответила не на все вопросы. Нажмите «Проверить» ещё раз.' }, 502)
   return json({ answers })
 }
@@ -213,16 +231,37 @@ async function improve(ai: AiBinding, body: Record<string, unknown>): Promise<Re
   if (!isJpeg(original) || (result !== null && !isJpeg(result))) {
     return json({ error: 'Фото для улучшения промпта должны быть JPEG не больше 450 КБ.' }, 400)
   }
-  const improved = await improvePrompt(ai, {
+  const input = {
     productName: product.name,
     request,
     prompt,
     original,
     result,
     problems: readProblems(body.problems),
-  })
+    size: readText(body.size).slice(0, MAX_SIZE_LENGTH),
+  }
+  // A second try: small models sometimes return a broken or too long prompt.
+  const improved = (await improvePrompt(ai, input)) ?? (await improvePrompt(ai, input))
   if (!improved) return json({ error: 'Модель не смогла улучшить промпт. Попробуйте ещё раз.' }, 502)
   return json(improved)
+}
+
+async function size(ai: AiBinding, body: Record<string, unknown>): Promise<Response> {
+  const product = findProduct(body.productId)
+  const prompt = readText(body.prompt).slice(0, MAX_STUDIO_PROMPT_LENGTH)
+  if (!product || !isJpeg(body.original)) return json({ error: 'Нет товара или его фото.' }, 400)
+  const question = await askSize(ai, product, prompt, body.original)
+  if (question === null) return json({ error: 'Модель не поняла, известен ли размер товара.' }, 502)
+  return json({ question })
+}
+
+async function removeVersions(kv: PhotoKv, body: Record<string, unknown>): Promise<Response> {
+  const { productId } = body
+  const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
+  if (!isProduct(productId) || ids.length === 0 || ids.length > MAX_DELETE) {
+    return json({ error: 'Нет товара или версий, которые нужно удалить.' }, 400)
+  }
+  return json({ deleted: await deleteVersions(kv, productId, ids) })
 }
 
 async function vote(ai: AiBinding, body: Record<string, unknown>): Promise<Response> {
@@ -272,6 +311,18 @@ async function versionPhoto(kv: PhotoKv, id: string): Promise<Response> {
   })
 }
 
+/** A run usually takes a few minutes; an older one without an end was broken off. */
+const NEWS_RUN_MS = 20 * 60 * 1000
+
+async function startNews(kv: PhotoKv, starter: NewsStarter): Promise<Response> {
+  const [last] = await listNewsRuns(kv)
+  if (last && !last.finishedAt && Date.now() - last.startedAt < NEWS_RUN_MS) {
+    return json({ error: 'Запуск уже идёт. Дождитесь, пока он закончится.' }, 409)
+  }
+  await starter.create({ params: { phase: 'collect', trigger: 'button' } })
+  return json({ ok: true })
+}
+
 /** Public photos: GET /api/photos (what is replaced) and /api/photos/<version>-<width>.webp. */
 export async function handleLivePhotos(request: Request, kv: PhotoKv): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Используйте GET.' }, 405)
@@ -291,7 +342,7 @@ export async function handleLivePhotos(request: Request, kv: PhotoKv): Promise<R
 }
 
 /** /api/studio/*: owner only. Translates the prompt, edits the photo, keeps versions in KV and puts them on the site. */
-export async function handleStudio(request: Request, env: StudioEnv): Promise<Response> {
+export async function handleStudio(request: Request, env: StudioEnv, news: NewsStarter): Promise<Response> {
   const url = new URL(request.url)
   const { pathname } = url
   const password = env.STUDIO_PASSWORD
@@ -303,6 +354,10 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
   if (!isLogin && !(await hasSession(request, password))) return json({ error: 'Войдите в студию.' }, 401)
 
   if (request.method === 'GET') {
+    if (pathname === STUDIO_NEWS_ENDPOINT) {
+      const [settings, runs] = await Promise.all([readNewsSettings(env.PHOTOS), listNewsRuns(env.PHOTOS)])
+      return json({ settings, runs } satisfies StudioNews)
+    }
     if (pathname === STUDIO_SETTINGS_ENDPOINT) return json(await readSettings(env.PHOTOS))
     if (pathname.startsWith(STUDIO_PHOTO_PREFIX)) return versionPhoto(env.PHOTOS, pathname.slice(STUDIO_PHOTO_PREFIX.length))
     if (pathname === STUDIO_VERSIONS_ENDPOINT) {
@@ -320,7 +375,11 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
     STUDIO_FIX_ENDPOINT,
     STUDIO_IMPROVE_ENDPOINT,
     STUDIO_VOTE_ENDPOINT,
+    STUDIO_SIZE_ENDPOINT,
+    STUDIO_DELETE_ENDPOINT,
     STUDIO_SETTINGS_ENDPOINT,
+    STUDIO_NEWS_ENDPOINT,
+    STUDIO_NEWS_SETTINGS_ENDPOINT,
   ]
   if (!known.includes(pathname)) return json({ error: 'Not found' }, 404)
   if (request.method !== 'POST') return json({ error: 'Используйте POST.' }, 405)
@@ -348,8 +407,26 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
     return response
   }
 
-  if (pathname === STUDIO_REPLACE_ENDPOINT || pathname === STUDIO_SETTINGS_ENDPOINT) {
+  if (pathname === STUDIO_NEWS_ENDPOINT || pathname === STUDIO_NEWS_SETTINGS_ENDPOINT) {
     try {
+      if (pathname === STUDIO_NEWS_ENDPOINT) return await startNews(env.PHOTOS, news)
+      const settings = await saveNewsSettings(env.PHOTOS, body)
+      if (settings) return json(settings)
+      return json(
+        {
+          error: `Не сохранено: нужно от ${MIN_NEWS_SOURCES} до ${MAX_NEWS_SOURCES} ссылок на RSS, каждая с https://, и до ${MAX_CRITERIA_LENGTH} символов в строках о покупателе.`,
+        },
+        400,
+      )
+    } catch (error) {
+      console.error('studio: news request failed', error)
+      return json({ error: 'Не получилось. Попробуйте ещё раз через минуту.' }, 502)
+    }
+  }
+
+  if (pathname === STUDIO_REPLACE_ENDPOINT || pathname === STUDIO_DELETE_ENDPOINT || pathname === STUDIO_SETTINGS_ENDPOINT) {
+    try {
+      if (pathname === STUDIO_DELETE_ENDPOINT) return await removeVersions(env.PHOTOS, body)
       if (pathname === STUDIO_REPLACE_ENDPOINT) return await replacePhoto(env.PHOTOS, body)
       const settings = await saveSettings(env.PHOTOS, body)
       if (settings) return json(settings)
@@ -361,7 +438,7 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
       )
     } catch (error) {
       console.error('studio: KV write failed', error)
-      return json({ error: 'Не получилось сохранить в KV. Возможно, закончился дневной лимит записей.' }, 502)
+      return json({ error: 'Не получилось изменить KV. Возможно, закончился дневной лимит.' }, 502)
     }
   }
 
@@ -369,6 +446,7 @@ export async function handleStudio(request: Request, env: StudioEnv): Promise<Re
     if (pathname === STUDIO_CHECK_ENDPOINT) return await check(env.AI, body)
     if (pathname === STUDIO_FIX_ENDPOINT) return await fix(env.AI, body)
     if (pathname === STUDIO_IMPROVE_ENDPOINT) return await improve(env.AI, body)
+    if (pathname === STUDIO_SIZE_ENDPOINT) return await size(env.AI, body)
     if (pathname === STUDIO_VOTE_ENDPOINT) return await vote(env.AI, body)
     return pathname === STUDIO_TRANSLATE_ENDPOINT ? await translate(env.AI, body) : await createImage(env, body)
   } catch (error) {

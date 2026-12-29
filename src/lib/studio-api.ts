@@ -18,6 +18,10 @@ export const STUDIO_FIX_ENDPOINT = '/api/studio/fix'
 export const STUDIO_IMPROVE_ENDPOINT = '/api/studio/improve'
 /** POST: one judge picks the best photo on a sheet of numbered ones. */
 export const STUDIO_VOTE_ENDPOINT = '/api/studio/vote'
+/** POST: a question for the owner when the real size of the product is unclear. */
+export const STUDIO_SIZE_ENDPOINT = '/api/studio/size'
+/** POST: deletes versions for good. */
+export const STUDIO_DELETE_ENDPOINT = '/api/studio/delete'
 
 /** GET and POST StudioSettings: questions and prompt lines shared by all products. */
 export const STUDIO_SETTINGS_ENDPOINT = '/api/studio/settings'
@@ -35,8 +39,12 @@ export const MAX_TRANSLATION_LENGTH = 3000
 export const MAX_ATTEMPTS = 3
 /** Longest line added after a failed check. */
 export const MAX_FIX_LENGTH = 250
-/** The owner's prompt with the permanent lines. */
-export const MAX_RULED_PROMPT_LENGTH = MAX_STUDIO_PROMPT_LENGTH + 1 + MAX_RULES_LENGTH
+/** Product size as the owner wrote it. */
+export const MAX_SIZE_LENGTH = 100
+/** Goes to every prompt as its own line, so models that rewrite the prompt cannot change it. */
+export const sizeLine = (size: string) => `Настоящий размер товара: ${size}`
+/** The owner's prompt with the permanent lines and the size. */
+export const MAX_RULED_PROMPT_LENGTH = MAX_STUDIO_PROMPT_LENGTH + 1 + MAX_RULES_LENGTH + 1 + sizeLine('').length + MAX_SIZE_LENGTH
 /** The same with every line added after checks. */
 export const MAX_FULL_PROMPT_LENGTH = MAX_RULED_PROMPT_LENGTH + (MAX_ATTEMPTS - 1) * (MAX_FIX_LENGTH + 1)
 /** The model only takes input images smaller than 512×512. */
@@ -47,9 +55,12 @@ export const STUDIO_CHECK_SIZE = 768
 /** Longest accepted photo, as base64 characters (about 450 KB). */
 export const MAX_STUDIO_IMAGE_LENGTH = 600_000
 
-/** Tournament: photos each branch adds after its first one. */
-export const TOURNAMENT_VARIANTS = [2, 3, 4]
-export const MAX_TOURNAMENT_PHOTOS = 2 * (1 + Math.max(...TOURNAMENT_VARIANTS))
+/** Tournament: a branch draws at least MIN photos and stops at MAX even if the check still finds problems. */
+export const MIN_BRANCH_PHOTOS = 2
+export const MAX_BRANCH_PHOTOS = 4
+export const MAX_TOURNAMENT_PHOTOS = 2 * MAX_BRANCH_PHOTOS
+/** Versions deleted by one request: every one takes two KV operations, and a free Worker has 50 per request. */
+export const MAX_DELETE = 20
 /** Side of one photo on the judges' sheet. */
 export const SHEET_TILE_SIZE = 448
 /** Longest accepted sheet, as base64 characters. */
@@ -155,12 +166,38 @@ export interface ImproveRequest {
   /** Photo drawn by `prompt`; null before the first photo. */
   result: string | null
   problems: PhotoProblem[]
+  /** Real size of the product from the owner; empty when unknown. */
+  size: string
+}
+
+export interface SizeRequest {
+  productId: string
+  prompt: string
+  /** Base64 JPEG. */
+  original: string
+}
+
+export interface SizeResponse {
+  /** Empty when the size is clear. */
+  question: string
+}
+
+export interface DeleteRequest {
+  productId: string
+  ids: string[]
+}
+
+export interface DeleteResponse {
+  /** Deleted versions; the one shown on the site is never deleted. */
+  deleted: string[]
 }
 
 export interface ImproveResponse {
   /** What was wrong or missing, in one phrase. */
   note: string
   prompt: string
+  /** The same prompt for the image model, when the improving model translated it too. */
+  english?: string
 }
 
 export interface VoteRequest {
